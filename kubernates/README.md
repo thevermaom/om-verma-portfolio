@@ -363,3 +363,10 @@ https://claude.ai/artifact/HXSsaupzfoYRxkbH3dmoZC#probes
 
 https://claude.ai/artifact/MkPsrVbuNRXV9tBA1kSUky
 
+
+# what are different types of CNI
+
+https://claude.ai/artifact/ADMvxRpGPNsZZam8cP9piy
+
+
+
