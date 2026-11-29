@@ -1,0 +1,20 @@
+# Gives the web pods ONE stable name inside the cluster – EKS version.
+# Laptop version: type NodePort → localhost:30080
+# EKS version:    type ClusterIP → NOT reachable from the internet (no load balancer, no extra cost).
+#                 You open it from YOUR laptop through kubectl:
+#
+#   kubectl port-forward -n om svc/web 8080:80      → http://localhost:8080
+#
+#   laptop:8080 ──(encrypted tunnel through the EKS API)──→ Service web:80 ──→ web pod :8000
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: om
+spec:
+  type: ClusterIP                 # ← EKS CHANGE (was NodePort). Internal only.
+  selector:
+    app: web
+  ports:
+    - port: 80                    # port-forward connects to this port
+      targetPort: 8000            # → container port of the web pods

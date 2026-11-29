@@ -1,0 +1,43 @@
+# The EKS CLUSTER, created by eksctl:   eksctl create cluster -f eks/cluster.yaml
+# Uses YOUR existing VPC "demo-vpc" (from ../../terraform) instead of making a new one.
+#
+# The 3 IDs below are the real demo-vpc / subnet IDs (found with README step 3). Re-check them if the VPC is ever re-created.
+# ⚠️ Costs about $5 / day while it exists. Delete it the same day: eksctl delete cluster -f eks/cluster.yaml
+apiVersion: eksctl.io/v1alpha5
+kind: ClusterConfig
+
+metadata:
+  name: om-eks                    # the cluster's name in AWS (EKS console)
+  region: ap-south-1              # Mumbai – same region as demo-vpc
+  # version: not set → eksctl uses the current default Kubernetes version
+
+iam:
+  withOIDC: true                  # lets add-ons (like the EBS driver) get their own AWS permissions
+
+vpc:
+  id: vpc-0a14388dd2a7ee1f8       # demo-vpc
+  subnets:
+    public:                       # the worker nodes go here (2 zones = EKS minimum)
+      ap-south-1a: { id: subnet-07c7a390a77e07558 }   # demo-public-subnet   10.0.1.0/24
+      ap-south-1b: { id: subnet-0904bd6d48153a1ce }   # demo-public-subnet-b 10.0.3.0/24
+  # Not used: demo-private-subnet has no NAT gateway, so nodes there couldn't download images.
+  # (Real companies put nodes in private subnets + NAT gateway; skipped here to save ~$1+/day.)
+
+managedNodeGroups:                # the worker nodes = real EC2 servers (like learn-worker, learn-worker2)
+  - name: workers
+    instanceType: t3.medium       # 2 vCPU, 4 GB RAM each
+    desiredCapacity: 2            # start with 2 nodes
+    minSize: 1
+    maxSize: 3
+    volumeSize: 20                # 20 GB disk for each node's OS + images
+    labels: { role: worker }
+    tags:
+      project: om-eks-learning    # easy to find in the EC2 console (and on the bill)
+
+addons:                           # extra parts AWS installs and keeps updated
+  - name: vpc-cni                 # gives every pod an IP from the VPC (does kindnet's job)
+  - name: coredns                 # DNS inside the cluster ("postgres" → pod IP)
+  - name: kube-proxy              # routes Service traffic
+  - name: aws-ebs-csi-driver      # creates EBS disks for PVCs (postgres)
+    wellKnownPolicies:
+      ebsCSIController: true      # gives it permission to create/attach EBS disks

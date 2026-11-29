@@ -17,7 +17,10 @@ resource "aws_subnet" "public" {
   cidr_block              = var.public_subnet_cidr
   availability_zone       = data.aws_availability_zones.available.names[0] # first data centre
   map_public_ip_on_launch = true                                           # IMPORTANT: gives servers a public IP
-  tags                    = { Name = "demo-public-subnet" }
+  tags = {
+    Name                     = "demo-public-subnet"
+    "kubernetes.io/role/elb" = "1" # EKS: put internet load balancers in this subnet
+  }
 }
 
 # PRIVATE subnet: no internet access (for databases etc. later)
@@ -68,7 +71,10 @@ resource "aws_subnet" "public_b" {
   cidr_block              = "10.0.3.0/24"                                  # new range, no overlap
   availability_zone       = data.aws_availability_zones.available.names[1] # second data centre
   map_public_ip_on_launch = true
-  tags                    = { Name = "demo-public-subnet-b" }
+  tags = {
+    Name                     = "demo-public-subnet-b"
+    "kubernetes.io/role/elb" = "1" # EKS: put internet load balancers in this subnet
+  }
 }
 
 # Connect it to the PUBLIC route table (0.0.0.0/0 → internet gateway) = makes it public

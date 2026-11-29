@@ -16,6 +16,7 @@ Cluster = 3 Docker containers: learn-control-plane (brain) + learn-worker + lear
 ```
 kubernates/
 ├── kind-config.yaml                  the CLUSTER: 1 control plane + 2 workers, port 30080
+├── eks/                              SAME APP ON AWS EKS (in demo-vpc), opened with port-forward → eks/README.md
 ├── practice/                         HANDS-ON labs: Deployment / StatefulSet / DaemonSet,
 │                                     probes, volumes → see practice/README.md
 ├── manifests/                        the APP (applied in number order)

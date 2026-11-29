@@ -1,0 +1,16 @@
+# The "menu" for real AWS disks (EBS gp3). Used by postgres (manifests/04).
+# Needs the aws-ebs-csi-driver add-on, which cluster.yaml installs.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: gp3
+  annotations:
+    storageclass.kubernetes.io/is-default-class: "true"   # PVCs without a storageClassName use this one
+provisioner: ebs.csi.aws.com          # WHO makes the disk: the EBS CSI driver
+parameters:
+  type: gp3                           # normal SSD
+  encrypted: "true"                   # encrypt the data on the disk
+  fsType: ext4                        # format the new disk with ext4
+reclaimPolicy: Delete                 # PVC deleted → EBS disk deleted (no forgotten disks on the bill)
+volumeBindingMode: WaitForFirstConsumer   # create the disk in the SAME zone as the pod
+allowVolumeExpansion: true            # can grow later: edit the PVC 1Gi → 2Gi
