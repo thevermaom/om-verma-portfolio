@@ -368,5 +368,29 @@ https://claude.ai/artifact/MkPsrVbuNRXV9tBA1kSUky
 
 https://claude.ai/artifact/ADMvxRpGPNsZZam8cP9piy
 
+https://claude.ai/artifact/KrMAxwSANQ2vGLj9EGrQJS
+
+# what are the different types of services used in the kubernetes cluster: cluster ip, nodeport, and loadbalancer?
+
+https://claude.ai/artifact/D2mxCwB3uRzyxFWRa5wRkd
+
+# Ingress
+
+https://claude.ai/artifact/CBfWiuA12r7zvSMpK1GL8i
+
+# Helm 
+
+https://claude.ai/artifact/LaDT93v84CabsAq1KQcW14
+
+# Ingress , certificate on the load balancer using acm on aws
+
+https://claude.ai/artifact/AgGPsaRSVZQhV6HePRzKcb
+
+# ALB, NGINX, Traefik or Istio
+
+https://claude.ai/artifact/6LMdivsGNDpZcszv8rCXvu
+
+
+
 
 

@@ -25,3 +25,13 @@ i dont know how to check loki , prometheus , etc in dashboard , help me understa
 Create a diagram and create give a artifact and give a link to open in browser which shows the connection of everything prometheus , loki , alloy and everything and take the context from the files in Kubernetes monitoring so that I can understand what the use of each file is. Just use these exact files and showcase them in the diagram, like this is used here and that is used here, in that way.
 https://kubernetes-monitoring-file-map.krishnasen0006.chatgpt.site/
 i want this kind of artifacts
+
+
+
+we need to deploy the cluster with alb ingress controller
+
+
+
+next after the alb ingress controller is deployed, we need to deploy two services like website 1 and website 2. website 1 will be exposed internally on the cluster ip. same for website 2
+both of them need to be accessible from outside using host-based routing and path-based routing as well
+student-app/path1 will go to website 1 and student-app/path2 will go to service 2

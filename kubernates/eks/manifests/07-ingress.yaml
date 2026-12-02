@@ -1,0 +1,87 @@
+# INGRESS – one AWS Application Load Balancer (ALB) in front of 3 websites (web, website1, website2).
+# Needs the AWS Load Balancer Controller (installed with helm, see ../README.md "ALB Ingress").
+#
+#   browser ──http──→ ALB (public, in demo-public-subnet a + b) ──→ web pods :8000 directly
+#
+# The controller reads this file and builds the ALB, its listener, target group and security group.
+# Service "web" (06) stays ClusterIP – only the ALB faces the internet.
+#
+# ⚠️ Costs ~$0.6/day while it exists. Delete this Ingress BEFORE deleting the cluster,
+#    otherwise the ALB is left behind: kubectl delete -f eks/manifests/07-ingress.yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: student-app
+  namespace: om
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internet-facing        # public ALB (uses subnets tagged kubernetes.io/role/elb=1)
+    alb.ingress.kubernetes.io/target-type: ip                # send straight to pod IPs (VPC CNI gives pods real VPC IPs)
+    alb.ingress.kubernetes.io/healthcheck-path: /healthz     # same check as the web readinessProbe
+    # HTTPS with a free AWS certificate (ACM, Mumbai) for omverma.trade + *.omverma.trade
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}, {"HTTPS": 443}]'   # listen on both ports
+    alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:ap-south-1:430013478045:certificate/2fb14e48-69b6-4c21-a80e-10a498799419
+    alb.ingress.kubernetes.io/ssl-redirect: '443'            # http://… → 301 redirect → https://…
+    alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06   # TLS 1.2 + 1.3 only
+    alb.ingress.kubernetes.io/load-balancer-name: om-eks-student-app
+    alb.ingress.kubernetes.io/tags: project=om-eks-learning
+    # WHO may connect. The app has no login, so only MY public IP for now.
+    # Open to everyone: change to 0.0.0.0/0 and re-apply.  My IP changed? update it (checkip.amazonaws.com).
+    alb.ingress.kubernetes.io/inbound-cidrs: 223.233.75.24/32
+#
+# ONE ALB, routing rules (checked top to bottom; longer paths first):
+#
+#   HOST-BASED  (which name the browser asked for)
+#     website1.omverma.trade             /        → website1   (08)
+#     website2.omverma.trade             /        → website2   (09)
+#     student-app.omverma.trade          /path1   → website1
+#                                      /path2   → website2
+#                                      /        → web        (student app)
+#   PATH-BASED  (any address, e.g. the ALB's own …elb.amazonaws.com name)
+#                                      /path1   → website1
+#                                      /path2   → website2
+#                                      /        → web
+#
+# *.omverma.trade = my domain on Cloudflare. DNS: CNAME website1 / website2 / student-app → the ALB address (DNS only).
+# Before DNS works you can still test by sending the Host header:
+#   curl.exe -H "Host: website1.omverma.trade" http://<ALB>/
+# Cloudflare proxy must stay OFF (grey cloud): inbound-cidrs only lets MY IP in, not Cloudflare's.
+spec:
+  ingressClassName: alb                 # handled by the AWS Load Balancer Controller
+  rules:
+    # ---------- host-based ----------
+    - host: website1.omverma.trade
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: website1, port: { number: 80 } } }
+    - host: website2.omverma.trade
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: website2, port: { number: 80 } } }
+    - host: student-app.omverma.trade     # host + path together
+      http:
+        paths:
+          - path: /path1
+            pathType: Prefix
+            backend: { service: { name: website1, port: { number: 80 } } }
+          - path: /path2
+            pathType: Prefix
+            backend: { service: { name: website2, port: { number: 80 } } }
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: web, port: { number: 80 } } }
+    # ---------- path-based (no host = any address that reaches the ALB) ----------
+    - http:
+        paths:
+          - path: /path1
+            pathType: Prefix
+            backend: { service: { name: website1, port: { number: 80 } } }
+          - path: /path2
+            pathType: Prefix
+            backend: { service: { name: website2, port: { number: 80 } } }
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: web, port: { number: 80 } } }   # Student Records (06)

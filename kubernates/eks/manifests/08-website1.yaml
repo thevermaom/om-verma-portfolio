@@ -1,0 +1,69 @@
+# WEBSITE 1 – a tiny nginx site, reachable INSIDE the cluster only (Service type ClusterIP).
+# From outside it is reached through the ALB Ingress (07-ingress.yaml):
+#   path-based:  http://<ALB>/path1                       → website1
+#   host-based:  Host: website1.omverma.trade               → website1
+#                Host: student-app.omverma.trade, /path1    → website1
+# The page prints which pod answered and the host + path it received, so you can SEE the routing.
+
+# nginx settings: answer every path with a small HTML page
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: website1-nginx
+  namespace: om
+data:
+  default.conf: |
+    server {
+      listen 80;
+      location / {
+        default_type text/html;
+        return 200 '<!doctype html><html><head><title>Website 1</title></head><body style="font-family:sans-serif;background:#dbeafe;color:#0b1b3a;padding:40px"><h1>Website 1</h1><p>Answered by pod: <b>$hostname</b></p><p>Host asked for: <b>$host</b></p><p>Path asked for: <b>$request_uri</b></p></body></html>';
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: website1
+  namespace: om
+spec:
+  replicas: 2                       # 2 pods → refresh the page and watch the pod name change
+  selector:
+    matchLabels:
+      app: website1
+  template:
+    metadata:
+      labels:
+        app: website1
+    spec:
+      containers:
+        - name: nginx
+          image: nginx:1.27-alpine
+          ports:
+            - containerPort: 80
+          volumeMounts:
+            - name: conf
+              mountPath: /etc/nginx/conf.d    # replaces nginx's default.conf with ours
+          readinessProbe:
+            httpGet: { path: /, port: 80 }
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits:   { memory: 64Mi }
+      volumes:
+        - name: conf
+          configMap: { name: website1-nginx }
+---
+# ClusterIP = internal only. Nothing outside the cluster can reach this directly.
+apiVersion: v1
+kind: Service
+metadata:
+  name: website1
+  namespace: om
+spec:
+  type: ClusterIP
+  selector:
+    app: website1
+  ports:
+    - port: 80
+      targetPort: 80

@@ -13,6 +13,14 @@ metadata:
 
 iam:
   withOIDC: true                  # lets add-ons (like the EBS driver) get their own AWS permissions
+  serviceAccounts:                # Kubernetes ServiceAccounts that get an AWS IAM role
+    - metadata:
+        name: aws-load-balancer-controller   # used by the ALB Ingress controller (alb/README.md)
+        namespace: kube-system
+      wellKnownPolicies:
+        awsLoadBalancerController: true      # permission to create/manage ALBs, target groups, security groups
+      # added to a running cluster with:
+      #   eksctl create iamserviceaccount -f eks/cluster.yaml --include "kube-system/aws-load-balancer-controller" --approve
 
 vpc:
   id: vpc-0a14388dd2a7ee1f8       # demo-vpc
