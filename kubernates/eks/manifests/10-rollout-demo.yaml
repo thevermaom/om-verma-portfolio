@@ -1,0 +1,139 @@
+# ROLLOUT DEMO – canary and blue-green with the ALB we already have (no Istio, no extra controller).
+# Two versions of a tiny "shop" page:  v1 = BLUE page,  v2 = GREEN page (each shows the pod that answered).
+#
+#   CANARY      canary.omverma.trade     ─ALB weights─→ shop-v1 (3 pods) 90% │ shop-v2 (1 pod) 10%
+#               raise v2 step by step: 90/10 → 50/50 → 0/100 (or back to 100/0 = rollback)
+#
+#   BLUE-GREEN  bluegreen.omverma.trade  ─ALB weights─→ bg-blue (2 pods) 100% │ bg-green (2 pods) 0%
+#               bluegreen-preview.omverma.trade → bg-green only (test the new version before switching)
+#               switch = flip the weights 100/0 → 0/100 in one step; rollback = flip back
+#
+# The weights live in 07-ingress.yaml (annotations actions.canary-split / actions.bluegreen-switch).
+# DNS names are created automatically by ExternalDNS.
+
+# ---------- the two page versions ----------
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shop-page-v1
+  namespace: om
+data:
+  default.conf: |
+    server {
+      listen 80;
+      location / {
+        default_type text/html;
+        add_header X-App-Version v1;
+        return 200 '<!doctype html><html><head><title>Shop v1</title></head><body style="font-family:sans-serif;background:#1d4ed8;color:#fff;padding:48px"><h1 style="font-size:64px;margin:0">VERSION 1</h1><p style="font-size:24px">blue · stable</p><p>pod: <b>$hostname</b></p></body></html>';
+      }
+    }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shop-page-v2
+  namespace: om
+data:
+  default.conf: |
+    server {
+      listen 80;
+      location / {
+        default_type text/html;
+        add_header X-App-Version v2;
+        return 200 '<!doctype html><html><head><title>Shop v2</title></head><body style="font-family:sans-serif;background:#15803d;color:#fff;padding:48px"><h1 style="font-size:64px;margin:0">VERSION 2</h1><p style="font-size:24px">green · new</p><p>pod: <b>$hostname</b></p></body></html>';
+      }
+    }
+---
+# ---------- CANARY: v1 = most pods (stable), v2 = 1 pod (the canary) ----------
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: shop-v1, namespace: om }
+spec:
+  replicas: 3
+  selector: { matchLabels: { app: shop, track: canary, version: v1 } }
+  template:
+    metadata: { labels: { app: shop, track: canary, version: v1 } }
+    spec:
+      containers:
+        - name: nginx
+          image: nginx:1.27-alpine
+          ports: [ { containerPort: 80 } ]
+          volumeMounts: [ { name: page, mountPath: /etc/nginx/conf.d } ]
+          readinessProbe: { httpGet: { path: /, port: 80 }, periodSeconds: 5 }
+          resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 64Mi } }
+      volumes: [ { name: page, configMap: { name: shop-page-v1 } } ]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: shop-v2, namespace: om }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: shop, track: canary, version: v2 } }
+  template:
+    metadata: { labels: { app: shop, track: canary, version: v2 } }
+    spec:
+      containers:
+        - name: nginx
+          image: nginx:1.27-alpine
+          ports: [ { containerPort: 80 } ]
+          volumeMounts: [ { name: page, mountPath: /etc/nginx/conf.d } ]
+          readinessProbe: { httpGet: { path: /, port: 80 }, periodSeconds: 5 }
+          resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 64Mi } }
+      volumes: [ { name: page, configMap: { name: shop-page-v2 } } ]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: shop-v1, namespace: om }
+spec: { type: ClusterIP, selector: { app: shop, track: canary, version: v1 }, ports: [ { port: 80, targetPort: 80 } ] }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: shop-v2, namespace: om }
+spec: { type: ClusterIP, selector: { app: shop, track: canary, version: v2 }, ports: [ { port: 80, targetPort: 80 } ] }
+---
+# ---------- BLUE-GREEN: two FULL copies side by side ----------
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: bg-blue, namespace: om }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: shop, track: bluegreen, color: blue } }
+  template:
+    metadata: { labels: { app: shop, track: bluegreen, color: blue } }
+    spec:
+      containers:
+        - name: nginx
+          image: nginx:1.27-alpine
+          ports: [ { containerPort: 80 } ]
+          volumeMounts: [ { name: page, mountPath: /etc/nginx/conf.d } ]
+          readinessProbe: { httpGet: { path: /, port: 80 }, periodSeconds: 5 }
+          resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 64Mi } }
+      volumes: [ { name: page, configMap: { name: shop-page-v1 } } ]     # blue = v1
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: bg-green, namespace: om }
+spec:
+  replicas: 2                                                          # same size as blue
+  selector: { matchLabels: { app: shop, track: bluegreen, color: green } }
+  template:
+    metadata: { labels: { app: shop, track: bluegreen, color: green } }
+    spec:
+      containers:
+        - name: nginx
+          image: nginx:1.27-alpine
+          ports: [ { containerPort: 80 } ]
+          volumeMounts: [ { name: page, mountPath: /etc/nginx/conf.d } ]
+          readinessProbe: { httpGet: { path: /, port: 80 }, periodSeconds: 5 }
+          resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 64Mi } }
+      volumes: [ { name: page, configMap: { name: shop-page-v2 } } ]     # green = v2
+---
+apiVersion: v1
+kind: Service
+metadata: { name: bg-blue, namespace: om }
+spec: { type: ClusterIP, selector: { app: shop, track: bluegreen, color: blue }, ports: [ { port: 80, targetPort: 80 } ] }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: bg-green, namespace: om }
+spec: { type: ClusterIP, selector: { app: shop, track: bluegreen, color: green }, ports: [ { port: 80, targetPort: 80 } ] }

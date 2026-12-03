@@ -32,6 +32,17 @@ metadata:
     # WHO may connect. The app has no login, so only MY public IP for now.
     # Open to everyone: change to 0.0.0.0/0 and re-apply.  My IP changed? update it (checkip.amazonaws.com).
     alb.ingress.kubernetes.io/inbound-cidrs: 223.233.75.24/32
+    # ---- ROLLOUTS (10-rollout-demo.yaml): the ALB splits traffic between two Services by WEIGHT ----
+    # CANARY: start 90/10, then 50/50, then 0/100. Rollback = 100/0.
+    alb.ingress.kubernetes.io/actions.canary-split: >
+      {"type":"forward","forwardConfig":{"targetGroups":[
+        {"serviceName":"shop-v1","servicePort":"80","weight":90},
+        {"serviceName":"shop-v2","servicePort":"80","weight":10}]}}
+    # BLUE-GREEN: all traffic on one colour. Switch = 100/0 → 0/100 in one step. Rollback = flip back.
+    alb.ingress.kubernetes.io/actions.bluegreen-switch: >
+      {"type":"forward","forwardConfig":{"targetGroups":[
+        {"serviceName":"bg-blue","servicePort":"80","weight":100},
+        {"serviceName":"bg-green","servicePort":"80","weight":0}]}}
 #
 # ONE ALB, routing rules (checked top to bottom; longer paths first):
 #
@@ -53,6 +64,25 @@ metadata:
 spec:
   ingressClassName: alb                 # handled by the AWS Load Balancer Controller
   rules:
+    # ---------- rollout demo (weights in the annotations above) ----------
+    - host: canary.omverma.trade
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: canary-split, port: { name: use-annotation } } }
+    - host: bluegreen.omverma.trade
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: bluegreen-switch, port: { name: use-annotation } } }
+    - host: bluegreen-preview.omverma.trade        # always the GREEN (new) copy, for testing before the switch
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: bg-green, port: { number: 80 } } }
     # ---------- host-based ----------
     # demo.omverma.trade: NO record was made by hand – ExternalDNS (kubernates/external-dns) creates
     # the Cloudflare CNAME automatically from this rule, and deletes it when the rule is removed.
