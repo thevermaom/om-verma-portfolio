@@ -390,7 +390,13 @@ https://claude.ai/artifact/AgGPsaRSVZQhV6HePRzKcb
 
 https://claude.ai/artifact/6LMdivsGNDpZcszv8rCXvu
 
+# types of different deployments are canary rollouts, blue-green deployment, and rolling updates
 
+https://claude.ai/artifact/5u6KmoqLjEXdksX6VSTZYC
+
+# CI/CD, Rollout , Deployment 
+
+https://claude.ai/artifact/Woux27N5FFB91gxv66TPH6
 
 
 
