@@ -21,6 +21,17 @@ iam:
         awsLoadBalancerController: true      # permission to create/manage ALBs, target groups, security groups
       # added to a running cluster with:
       #   eksctl create iamserviceaccount -f eks/cluster.yaml --include "kube-system/aws-load-balancer-controller" --approve
+    - metadata:
+        name: external-secrets-reader        # used by External Secrets (SecretStore aws-secrets, manifests/11)
+        namespace: om
+      attachPolicy:                          # may READ only the Student app's secrets in Secrets Manager
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
+            Resource: "arn:aws:secretsmanager:ap-south-1:430013478045:secret:om-eks/student-app/*"
+      # added to a running cluster with:
+      #   eksctl create iamserviceaccount -f eks/cluster.yaml --include "om/external-secrets-reader" --approve
 
 vpc:
   id: vpc-0a14388dd2a7ee1f8       # demo-vpc

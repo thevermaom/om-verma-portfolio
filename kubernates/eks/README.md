@@ -41,7 +41,9 @@ localhost:8080 ──kubectl port-forward──→ EKS API ──→ Service web
 | `storageclass-gp3.yaml` | "menu" for EBS gp3 disks | new |
 | `manifests/00-namespace.yaml` | namespace `om` | same |
 | `manifests/01-db-configmap.yaml` | DB settings | same |
-| `manifests/02-db-secret.yaml` | DB password (dummy) | same |
+| ~~`manifests/02-db-secret.yaml`~~ | removed – the password is no longer in Git | replaced by 11 + 12 |
+| `manifests/11-secretstore.yaml` | how to reach **AWS Secrets Manager** (IAM role via IRSA) | new – EKS only ("External Secrets" section) |
+| `manifests/12-db-externalsecret.yaml` | copies the DB password from AWS into Secret `db-secret` | new – EKS only |
 | `manifests/03-postgres-service.yaml` | stable name `postgres` | same |
 | `manifests/04-postgres-statefulset.yaml` | database | `storageClassName: gp3` |
 | `manifests/05-web-deployment.yaml` | website, 3 pods | image from **ECR** – **fill in account ID** |
@@ -156,6 +158,8 @@ Don't commit the file with your account ID if you prefer to keep it private.
 
 ## Step 6 – Deploy the app
 
+First do steps 1–3 of **"External Secrets"** below (AWS secret + operator + role) – the DB password now comes from AWS.
+
 ```powershell
 kubectl apply -f eks/storageclass-gp3.yaml
 kubectl apply -f eks/manifests/
@@ -222,6 +226,7 @@ kubectl get pvc,ingress -n om                       #    wait until nothing is l
 aws elbv2 describe-load-balancers --region ap-south-1 --names om-eks-student-app   # → "not found" = ALB gone
 eksctl delete cluster -f eks/cluster.yaml --wait    # 2. cluster + EC2 nodes (~10 min)
 aws ecr delete-repository --repository-name student-app --force --region ap-south-1   # 3. image store
+aws secretsmanager delete-secret --region ap-south-1 --secret-id om-eks/student-app/db --force-delete-without-recovery   #    DB password ($0.40/month)
 cd A:\Resume\terraform
 terraform destroy -target="aws_vpc.main"            # 4. VPC + subnets + gateway (type any my_ip, then yes)
 kubectl config use-context kind-learn               # 5. back to the laptop cluster
@@ -392,3 +397,66 @@ Notes:
 - **Prefix** paths: `/path1` also matches `/path1/abc`, not `/path10`.
 - The ALB passes the path on unchanged (`/path1`), so the app must answer on that path. These nginx sites answer every path; a normal app would need its routes under `/path1`.
 - Each page shows the pod name, host and path it received – refresh to watch the pod change.
+
+---
+
+## External Secrets (DB password from AWS Secrets Manager, not from Git)
+
+```
+AWS Secrets Manager                External Secrets Operator               k8s Secret          app
+om-eks/student-app/db  ◄──reads──  (pod in ns external-secrets)  ──writes──►  db-secret  ──►  web pods + postgres
+{"DB_PASSWORD": "..."}   IAM role external-secrets-reader (IRSA)                (same name as before – app unchanged)
+     ▲ created BY HAND                every refreshInterval (1h)
+```
+
+| Piece | What it is | Where |
+|---|---|---|
+| AWS secret `om-eks/student-app/db` | the real password, encrypted, ~$0.40/month | Secrets Manager, Mumbai (made by hand) |
+| External Secrets Operator (ESO) | controller that copies AWS secrets into k8s Secrets | helm chart `external-secrets/external-secrets` 2.15.0 |
+| ServiceAccount `external-secrets-reader` + IAM role | may **only read** `om-eks/student-app/*` | `cluster.yaml` → `iam.serviceAccounts` |
+| SecretStore `aws-secrets` | "where is the vault, which login" | `manifests/11-secretstore.yaml` |
+| ExternalSecret `db-secret` | "fetch DB_PASSWORD, save it as Secret db-secret" | `manifests/12-db-externalsecret.yaml` |
+
+**Setup (once per cluster)**
+
+1. **Create the secret in AWS by hand**: console → region **Mumbai** → **Secrets Manager → Store a new secret** →
+   *Other type of secret* → key `DB_PASSWORD`, value = the DB password → name `om-eks/student-app/db` → Store.
+   ⚠️ On an existing database use the password it was **created with** (postgres reads it only on first start).
+2. **Install the operator**:
+   ```powershell
+   helm repo add external-secrets https://charts.external-secrets.io
+   helm repo update external-secrets
+   helm install external-secrets external-secrets/external-secrets --version 2.15.0 -n external-secrets --create-namespace `
+     --set webhook.create=false --set certController.create=false
+   kubectl get pods -n external-secrets          # 1 pod Running
+   ```
+   `webhook` / `certController` off = 1 pod instead of 3. A t3.medium holds only 17 pods and the cluster was nearly
+   full. They only check YAML before it's saved; syncing works without them.
+3. **Role for reading the secret** (IRSA, like the ALB controller):
+   ```powershell
+   eksctl create iamserviceaccount -f eks/cluster.yaml --include "om/external-secrets-reader" --approve
+   ```
+4. **Store + ExternalSecret**, then restart the app so pods read the Secret:
+   ```powershell
+   kubectl apply -f eks/manifests/11-secretstore.yaml -f eks/manifests/12-db-externalsecret.yaml
+   kubectl get secretstore,externalsecret -n om  # Valid / SecretSynced, READY True
+   kubectl rollout restart deployment/web -n om
+   ```
+   Moving from the old file: `kubectl delete secret db-secret -n om` first, so ESO creates and owns it.
+
+**Change a value**: edit it in AWS → wait ≤ 1h (or force: `kubectl annotate externalsecret db-secret -n om force-sync=$(Get-Date -UFormat %s) --overwrite`)
+→ `kubectl rollout restart deployment/web -n om` (pods read env vars only at start).
+For the DB password also change it inside postgres (`ALTER USER om_user PASSWORD '…'`), otherwise logins fail.
+
+**Tested**: Secret re-created by ESO with the same value → `web` restarted → Student Records page loads its rows from the DB.
+Sync test: a value changed in AWS (`hello-1` → `hello-2`) appeared in the k8s Secret right after `force-sync`.
+
+| You see | Meaning → fix |
+|---|---|
+| SecretStore not `Valid` | ServiceAccount missing or not linked to the role → step 3 |
+| ExternalSecret `SecretSyncedError`, `AccessDenied` | the IAM policy doesn't cover that secret name |
+| `ResourceNotFoundException` | wrong secret name or region (`ap-south-1`) |
+| `no matches for kind "SecretStore"` | operator not installed yet → step 2 |
+| website `password authentication failed` | AWS value ≠ the password the DB was created with |
+| new value in AWS, app still old | pods need `rollout restart` |
+| `kubectl get externalsecret` → details | `kubectl describe externalsecret db-secret -n om` (Events) · `kubectl logs -n external-secrets deploy/external-secrets` |

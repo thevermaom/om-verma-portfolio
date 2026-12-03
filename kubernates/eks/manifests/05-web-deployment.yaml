@@ -45,7 +45,7 @@ spec:
             - configMapRef:
                 name: db-config             # DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_SSLMODE (01)
             - secretRef:
-                name: db-secret             # DB_PASSWORD (02)
+                name: db-secret             # DB_PASSWORD – synced from AWS Secrets Manager (12)
           readinessProbe:
             httpGet: { path: /healthz, port: 8000 }
             periodSeconds: 5
