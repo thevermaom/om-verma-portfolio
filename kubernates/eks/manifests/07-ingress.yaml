@@ -54,6 +54,14 @@ spec:
   ingressClassName: alb                 # handled by the AWS Load Balancer Controller
   rules:
     # ---------- host-based ----------
+    # demo.omverma.trade: NO record was made by hand – ExternalDNS (kubernates/external-dns) creates
+    # the Cloudflare CNAME automatically from this rule, and deletes it when the rule is removed.
+    - host: demo.omverma.trade
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: website1, port: { number: 80 } } }
     - host: website1.omverma.trade
       http:
         paths:

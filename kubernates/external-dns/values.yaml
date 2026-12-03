@@ -1,0 +1,39 @@
+# ExternalDNS for om-eks → Cloudflare zone omverma.trade
+# Install:  helm upgrade --install external-dns external-dns/external-dns -n external-dns --version 1.24.0 -f external-dns/values.yaml
+#
+# What it does: every minute it reads all Ingresses, and for each "host:" ending in omverma.trade it makes sure
+# Cloudflare has a CNAME  <host> → <ALB address>. Host removed from the Ingress → record deleted.
+
+provider:
+  name: cloudflare
+
+# Cloudflare API token (Zone:DNS:Edit on omverma.trade only) – from a Secret created BY HAND, never in Git:
+#   kubectl create secret generic cloudflare-api-token -n external-dns --from-literal=apiToken=<token>
+env:
+  - name: CF_API_TOKEN
+    valueFrom:
+      secretKeyRef:
+        name: cloudflare-api-token
+        key: apiToken
+
+sources:
+  - ingress                 # read hosts from Ingress objects (07-ingress.yaml)
+
+domainFilters:
+  - omverma.trade           # never touch any other domain
+
+policy: sync                # create AND delete its own records (upsert-only = never delete)
+interval: 1m                # how often it checks
+
+# Ownership: next to each record it creates a TXT note "owned by om-eks".
+# It only ever changes/deletes records that carry this note → hand-made records are left alone.
+registry: txt
+txtOwnerId: om-eks
+txtPrefix: "_extdns-%{record_type}."   # TXT lives at _extdns-cname.<host> (a CNAME name can't also hold a TXT)
+
+# Records are created "DNS only" (grey cloud). Needed: the ALB only allows MY IP (inbound-cidrs),
+# a proxied (orange) record would arrive from Cloudflare's IPs and be blocked.
+
+resources:
+  requests: { cpu: 10m, memory: 32Mi }
+  limits:   { memory: 64Mi }
