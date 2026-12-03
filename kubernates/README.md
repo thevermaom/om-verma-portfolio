@@ -399,4 +399,13 @@ https://claude.ai/artifact/5u6KmoqLjEXdksX6VSTZYC
 https://claude.ai/artifact/Woux27N5FFB91gxv66TPH6
 
 
+# how to work with external secrets in k8s flow will be create secrets in aws manually and using external secrets in k8s sync the secrets to the website app.
+
+https://claude.ai/artifact/NABXR1TkttLbqr24Y4ah8b
+
+# deploying cluster autoscaler, HPA , metrics service and check scaling is working for pods and nodes
+
+https://claude.ai/artifact/Sr55p7YxwGj6LFtC4pit4T
+
+
 

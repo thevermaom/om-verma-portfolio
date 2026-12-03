@@ -51,6 +51,7 @@ localhost:8080 ──kubectl port-forward──→ EKS API ──→ Service web
 | `manifests/07-ingress.yaml` | public URL through an AWS ALB, host + path rules | new – EKS only, needs the ALB controller ("ALB Ingress" section) |
 | `manifests/08-website1.yaml` | Website 1: nginx, 2 pods, ClusterIP Service | new – reached via `/path1` or `website1.omverma.trade` |
 | `manifests/09-website2.yaml` | Website 2: nginx, 2 pods, ClusterIP Service | new – reached via `/path2` or `website2.omverma.trade` |
+| `../autoscaling/` | HPA (pods 3–10) + Cluster Autoscaler (nodes 1–3) + load test, with results | new – see `autoscaling/README.md` |
 | `../../terraform/network.tf` | the VPC | public subnets tagged `kubernetes.io/role/elb = 1` (only needed if you later switch 06 to `LoadBalancer`; harmless) |
 
 Why **public** subnets for the nodes? `demo-private-subnet` has no NAT gateway → nodes there could not download images.

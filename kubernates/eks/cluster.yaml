@@ -32,6 +32,13 @@ iam:
             Resource: "arn:aws:secretsmanager:ap-south-1:430013478045:secret:om-eks/student-app/*"
       # added to a running cluster with:
       #   eksctl create iamserviceaccount -f eks/cluster.yaml --include "om/external-secrets-reader" --approve
+    - metadata:
+        name: cluster-autoscaler             # used by the Cluster Autoscaler (../autoscaling/README.md)
+        namespace: kube-system
+      wellKnownPolicies:
+        autoScaler: true                     # may change the node group's desired size (within min/max below)
+      # added to a running cluster with:
+      #   eksctl create iamserviceaccount -f eks/cluster.yaml --include "kube-system/cluster-autoscaler" --approve
 
 vpc:
   id: vpc-0a14388dd2a7ee1f8       # demo-vpc

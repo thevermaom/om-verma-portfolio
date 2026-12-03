@@ -1,0 +1,30 @@
+# CLUSTER AUTOSCALER – adds an EC2 node when pods are Pending (no room), removes one when it's mostly empty.
+#
+#   pod Pending ("Too many pods" / "Insufficient cpu") ──→ Cluster Autoscaler ──→ AWS Auto Scaling group: desired 2 → 3
+#   node under 50% requested for 2 min, its pods fit elsewhere ──→ drain node ──→ desired 3 → 2
+#
+# Install:  helm install cluster-autoscaler autoscaler/cluster-autoscaler --version 9.61.0 -n kube-system -f autoscaling/cluster-autoscaler-values.yaml
+# Needs:    IAM role on ServiceAccount kube-system/cluster-autoscaler (eks/cluster.yaml, wellKnownPolicies autoScaler)
+#           ASG tags k8s.io/cluster-autoscaler/enabled + k8s.io/cluster-autoscaler/om-eks (EKS adds them to managed node groups)
+# Limits:   it never goes outside the node group's minSize / maxSize (1–3 in eks/cluster.yaml).
+autoDiscovery:
+  clusterName: om-eks              # finds Auto Scaling groups tagged for this cluster
+awsRegion: ap-south-1
+
+rbac:
+  serviceAccount:
+    create: false                  # made by eksctl, with the IAM role
+    name: cluster-autoscaler
+
+replicaCount: 1
+
+extraArgs:
+  expander: least-waste            # if several node groups fit, pick the one that wastes least
+  balance-similar-node-groups: true
+  scale-down-unneeded-time: 2m     # a node must be "not needed" this long before removal (default 10m – shortened for the demo)
+  scale-down-delay-after-add: 2m   # wait after adding a node before thinking about removing one (default 10m)
+  skip-nodes-with-system-pods: false   # allow removing a node even if it runs kube-system pods (they get moved)
+
+resources:
+  requests: { cpu: 50m, memory: 128Mi }
+  limits: { memory: 384Mi }

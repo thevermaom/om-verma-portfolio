@@ -1,0 +1,26 @@
+# LOAD GENERATOR – fake users that call the website non-stop, to make the HPA scale up. DELETE it after the test.
+#
+#   load pods (busybox) ──wget in a loop──→ Service web ──→ web pods (CPU goes up → HPA adds pods)
+#
+# Start:  kubectl apply -f autoscaling/load-generator.yaml
+# Stop:   kubectl delete -f autoscaling/load-generator.yaml     (then HPA scales down after ~1 min)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: load-generator
+  namespace: om
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: load-generator } }
+  template:
+    metadata: { labels: { app: load-generator } }
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: load
+          image: busybox:1.36
+          # 8 loops in parallel, each requesting the student list page (reads the DB) as fast as possible
+          command: ["sh", "-c", "for i in 1 2 3 4 5 6 7 8; do (while true; do wget -q -O /dev/null http://web/; done) & done; wait"]
+          resources:
+            requests: { cpu: 20m, memory: 16Mi }
+            limits: { memory: 64Mi }

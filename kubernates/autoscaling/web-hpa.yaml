@@ -1,0 +1,39 @@
+# HPA (Horizontal Pod Autoscaler) – more web pods when they are busy, fewer when quiet.
+#
+#   metrics-server (EKS add-on) measures pod CPU every ~15 s
+#        │
+#   HPA web: average CPU of web pods vs. 50% of their request (request = 50m → target ≈ 25m per pod)
+#        │  busier → more replicas (max 10)      quiet → fewer (min 3)
+#        ▼
+#   Deployment web ──→ new pods ──→ no room on the nodes? → Pending → Cluster Autoscaler adds a node
+#
+# Formula: desired = ceil( current pods × current CPU% / 50% )   e.g. 3 pods at 150% → 9 pods
+# Check:   kubectl get hpa -n om -w        (TARGETS = now / goal)
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: web
+  namespace: om
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: web
+  minReplicas: 3                    # never fewer than today's 3 (zero-downtime rollouts need them)
+  maxReplicas: 10
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 50    # % of the pod's CPU REQUEST (05: requests.cpu 50m)
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 0     # react at once
+      policies:
+        - { type: Pods, value: 4, periodSeconds: 15 }    # add at most 4 pods every 15 s
+    scaleDown:
+      stabilizationWindowSeconds: 60    # wait 1 min of low CPU before removing (default 5 min – shortened for the demo)
+      policies:
+        - { type: Pods, value: 2, periodSeconds: 30 }    # remove at most 2 pods every 30 s

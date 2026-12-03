@@ -13,7 +13,7 @@ metadata:
   name: web
   namespace: om
 spec:
-  replicas: 3
+  replicas: 3              # starting number – the HPA (autoscaling/web-hpa.yaml) now changes it between 3 and 10
   # ROLLING UPDATE (used by the CD pipeline): replace pods one at a time, zero downtime
   strategy:
     type: RollingUpdate
