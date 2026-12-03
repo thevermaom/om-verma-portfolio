@@ -11,7 +11,7 @@
       "Condition": {
         "StringEquals": {
           "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
-          "token.actions.githubusercontent.com:sub": "repo:thevermaom/om-verma-portfolio:ref:refs/heads/main"
+          "token.actions.githubusercontent.com:sub": "repo:thevermaom@125112323/om-verma-portfolio@1455006291:ref:refs/heads/main"
         }
       }
     }

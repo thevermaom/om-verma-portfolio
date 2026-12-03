@@ -49,7 +49,7 @@ gh variable set AWS_ECR_ROLE_ARN --body "arn:aws:iam::430013478045:role/github-a
 
 | You see | Fix |
 |---|---|
-| `Could not assume role` / `Not authorized to perform sts:AssumeRoleWithWebIdentity` | run came from another branch or repo (trust allows `main` only), or `permissions: id-token: write` missing |
+| `Could not assume role` / `Not authorized to perform sts:AssumeRoleWithWebIdentity` | the token's `sub` doesn't match the trust policy. This repo uses GitHub's **immutable** subject format: `repo:thevermaom@125112323/om-verma-portfolio@1455006291:ref:refs/heads/main` (owner and repo IDs included). Check with `gh api repos/thevermaom/om-verma-portfolio/actions/oidc/customization/sub`, or see the real value in CloudTrail → `AssumeRoleWithWebIdentity`. Also: other branches are not allowed, and `permissions: id-token: write` must be set |
 | `Credentials could not be loaded` | repo variable `AWS_ECR_ROLE_ARN` missing → `gh variable list` |
 | `denied: … not authorized to perform ecr:InitiateLayerUpload` | pushing to a repo other than `student-app` → check `ECR_REPOSITORY` |
 | workflow did not start | the push changed no file under `kubernates/student-app/` → run it by hand |
