@@ -2,6 +2,11 @@
 # Same as ../../manifests/05-web-deployment.yaml, ONE change:
 #   image: comes from AWS ECR (EKS nodes can't see images on your laptop)
 #   430013478045 = my AWS account number (filled in by README step 5)
+#
+# ⚠️ The CD pipeline (.github/workflows/student-app-ci.yml) changes the image tag in the CLUSTER with
+#    "kubectl set image" (e.g. student-app:6e275d9). This file keeps the starting tag 1.0, so
+#    "kubectl apply" of this file by hand would roll back to 1.0. Check the live tag first:
+#    kubectl get deploy web -n om -o jsonpath="{.spec.template.spec.containers[0].image}"
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -9,6 +14,14 @@ metadata:
   namespace: om
 spec:
   replicas: 3
+  # ROLLING UPDATE (used by the CD pipeline): replace pods one at a time, zero downtime
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1          # start 1 extra NEW pod first (3 → 4)
+      maxUnavailable: 0    # never go below 3 ready pods
+  minReadySeconds: 5       # a new pod must stay ready 5 s before the next old one is removed
+  revisionHistoryLimit: 5  # keep 5 old versions for "kubectl rollout undo"
   selector:
     matchLabels:
       app: web

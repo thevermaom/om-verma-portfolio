@@ -1,7 +1,51 @@
-# CI: build the Student app and push it to Amazon ECR
+# CI/CD: build the Student app, push it to Amazon ECR, deploy it to EKS
 
-Step 1 of the delivery pipeline. Every push to `main` that changes `kubernates/student-app/` builds a new
-Docker image and pushes it to ECR, tagged with the short commit id. Deploying it to EKS (CD) is the next step.
+Every push to `main` that changes `kubernates/student-app/` builds a new Docker image, pushes it to ECR
+tagged with the short commit id (**CI**), then rolls it out to the `web` Deployment on EKS `om-eks` (**CD**).
+
+```
+git push ─→ job 1 build-and-push ─OIDC→ role github-actions-ecr-push ─→ docker build ─→ ECR student-app:<sha7>
+         └→ job 2 deploy          ─OIDC→ role github-actions-eks-deploy ─→ kubectl set image (namespace om)
+                                          → rolling update 3 pods, one at a time (maxSurge 1, maxUnavailable 0)
+                                          → kubectl rollout status (wait up to 180 s) → failed? kubectl rollout undo
+```
+
+### CD pieces
+
+| Piece | Where | What it does |
+|---|---|---|
+| Job `deploy` | `.github/workflows/student-app-ci.yml` | runs after a successful build (or alone with a hand-given tag) |
+| IAM role | `github-actions-eks-deploy` · trust `iam/trust-policy.json` | same rule: this repo, branch `main` only |
+| IAM permission | `iam/eks-deploy-policy.json` | only `eks:DescribeCluster` on om-eks (to build the kubeconfig) |
+| EKS access entry | om-eks → Access → `github-actions-eks-deploy` | Kubernetes rights: **AmazonEKSEditPolicy, namespace `om` only** |
+| Rolling strategy | `eks/manifests/05-web-deployment.yaml` | `maxSurge: 1`, `maxUnavailable: 0`, `minReadySeconds: 5` → zero downtime |
+| Repo variable | `AWS_EKS_DEPLOY_ROLE_ARN` | which role the deploy job uses |
+
+Set up again:
+```powershell
+cd A:\Resume\kubernates\cicd\iam
+aws iam create-role --role-name github-actions-eks-deploy --assume-role-policy-document file://trust-policy.json
+aws iam put-role-policy --role-name github-actions-eks-deploy --policy-name eks-describe-om-eks --policy-document file://eks-deploy-policy.json
+aws eks create-access-entry --cluster-name om-eks --region ap-south-1 --principal-arn arn:aws:iam::430013478045:role/github-actions-eks-deploy --type STANDARD
+aws eks associate-access-policy --cluster-name om-eks --region ap-south-1 --principal-arn arn:aws:iam::430013478045:role/github-actions-eks-deploy `
+  --policy-arn arn:aws:eks::aws:cluster-access-policy/AmazonEKSEditPolicy --access-scope type=namespace,namespaces=om
+gh variable set AWS_EKS_DEPLOY_ROLE_ARN --body "arn:aws:iam::430013478045:role/github-actions-eks-deploy" --repo thevermaom/om-verma-portfolio
+```
+(`create-access-entry` right after `create-role` may say "invalid principal": wait ~10 s and retry.)
+
+### Deploy or roll back by hand
+
+```powershell
+gh workflow run student-app-ci.yml -f image_tag=0af1df0     # deploy an existing image (no build)
+kubectl rollout history deployment/web -n om                # versions, with "CD <sha> run <id>" notes
+kubectl rollout undo deployment/web -n om                   # back to the previous version
+kubectl get deploy web -n om -o jsonpath="{.spec.template.spec.containers[0].image}"   # what runs now
+```
+⚠️ `05-web-deployment.yaml` still says `student-app:1.0`. Applying it by hand rolls the cluster back to 1.0.
+
+---
+
+## CI part
 
 ```
 developer ──git push──→ GitHub ──Actions: student-app-ci.yml──→ OIDC token ──→ AWS IAM role github-actions-ecr-push
@@ -53,3 +97,7 @@ gh variable set AWS_ECR_ROLE_ARN --body "arn:aws:iam::430013478045:role/github-a
 | `Credentials could not be loaded` | repo variable `AWS_ECR_ROLE_ARN` missing → `gh variable list` |
 | `denied: … not authorized to perform ecr:InitiateLayerUpload` | pushing to a repo other than `student-app` → check `ECR_REPOSITORY` |
 | workflow did not start | the push changed no file under `kubernates/student-app/` → run it by hand |
+| deploy: `the server has asked for the client to provide credentials` / `Unauthorized` | EKS access entry for `github-actions-eks-deploy` missing → `aws eks list-access-entries --cluster-name om-eks --region ap-south-1` |
+| deploy: `… is forbidden: User … cannot patch resource "deployments" … in the namespace "…"` | the access policy is scoped to namespace `om` only (on purpose) |
+| deploy: `rollout status … exceeded its progress deadline` / timed out | new pods not ready (image pull error, crash, readiness probe) → job rolls back; see `kubectl describe pod -n om` |
+| deploy job fails to assume role after adding `environment:` | environments change the OIDC subject to `…:environment:<name>` → add that subject to the trust policy |

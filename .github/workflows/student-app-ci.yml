@@ -1,11 +1,14 @@
-# CI for the Student Records app: build the Docker image and push it to Amazon ECR.
+# CI/CD for the Student Records app
 #
-#   git push (main) → this workflow → OIDC login to AWS (no stored keys) → docker build → ECR student-app:<commit>
+#   git push (main) ─→ JOB 1 build-and-push: OIDC login → docker build → ECR student-app:<sha7>      (CI)
+#                   ─→ JOB 2 deploy:        OIDC login → kubectl set image → rolling update on EKS   (CD)
+#                                           → wait until all pods are ready → if it fails: rollout undo
 #
-# Runs when files in kubernates/student-app/ change, or by hand (Actions tab → Run workflow).
-# AWS side (one-time): see kubernates/cicd/README.md – GitHub OIDC provider + IAM role github-actions-ecr-push.
-# Repo variable AWS_ECR_ROLE_ARN holds that role's ARN (Settings → Secrets and variables → Actions → Variables).
-name: student-app CI (build & push to ECR)
+# Runs when files in kubernates/student-app/ (or this file) change, or by hand:
+#   Actions tab → Run workflow  (optional "image_tag" = deploy an existing ECR image, e.g. to roll back)
+# AWS side (one-time): kubernates/cicd/README.md
+#   repo variables: AWS_ECR_ROLE_ARN (push to ECR), AWS_EKS_DEPLOY_ROLE_ARN (deploy to namespace om)
+name: student-app CI/CD (build, push to ECR, deploy to EKS)
 
 on:
   push:
@@ -14,18 +17,35 @@ on:
       - "kubernates/student-app/**"
       - ".github/workflows/student-app-ci.yml"
   workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Deploy this existing ECR tag instead of building (e.g. 0af1df0). Empty = build a new one."
+        required: false
+        default: ""
 
 permissions:
   id-token: write    # lets GitHub hand out the OIDC token AWS checks
-  contents: read     # lets checkout read the code
+  contents: read
 
 env:
   AWS_REGION: ap-south-1
   ECR_REPOSITORY: student-app
+  EKS_CLUSTER: om-eks
+  K8S_NAMESPACE: om
+  K8S_DEPLOYMENT: web
+  K8S_CONTAINER: web
+
+concurrency:                 # never run two deploys at the same time
+  group: deploy-student-app
+  cancel-in-progress: false
 
 jobs:
+  # ───────────────────────────── CI ─────────────────────────────
   build-and-push:
+    if: ${{ github.event_name == 'push' || inputs.image_tag == '' }}
     runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.out.outputs.image }}
     steps:
       - name: Check out the code
         uses: actions/checkout@v4
@@ -43,9 +63,9 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Pick the image tag (short commit id)
-        id: tag
-        run: echo "tag=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+      - name: Pick the image name (short commit id as tag)
+        id: out
+        run: echo "image=${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
 
       - name: Build and push the image
         uses: docker/build-push-action@v6
@@ -53,11 +73,77 @@ jobs:
           context: kubernates/student-app      # folder with the Dockerfile
           platforms: linux/amd64               # EKS nodes are t3.medium (x86)
           push: true
-          tags: ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ steps.tag.outputs.tag }}
-          cache-from: type=gha                 # reuse layers from earlier runs → faster
+          tags: ${{ steps.out.outputs.image }}
+          cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Write a summary
+      - name: Summary
+        run: echo "### CI – pushed \`${{ steps.out.outputs.image }}\`" >> "$GITHUB_STEP_SUMMARY"
+
+  # ───────────────────────────── CD ─────────────────────────────
+  deploy:
+    needs: build-and-push
+    # run after a successful build, or on its own when a tag was given by hand
+    if: ${{ always() && (needs.build-and-push.result == 'success' || (needs.build-and-push.result == 'skipped' && inputs.image_tag != '')) }}
+    runs-on: ubuntu-latest
+    # (no "environment:" on purpose: it would change the OIDC subject to …:environment:<name>,
+    #  and the deploy role's trust policy only accepts …:ref:refs/heads/main)
+    steps:
+      - name: Log in to AWS with OIDC (deploy role)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_EKS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Install kubectl (same minor version as the cluster)
+        uses: azure/setup-kubectl@v4
+        with:
+          version: v1.37.1
+
+      - name: Connect kubectl to EKS
+        run: aws eks update-kubeconfig --name "$EKS_CLUSTER" --region "$AWS_REGION"
+
+      - name: Choose the image to deploy
+        id: img
+        env:
+          BUILT: ${{ needs.build-and-push.outputs.image }}
+          TAG: ${{ inputs.image_tag }}
         run: |
-          echo "### Pushed to ECR" >> "$GITHUB_STEP_SUMMARY"
-          echo "\`${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ steps.tag.outputs.tag }}\`" >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$TAG" ]; then
+            IMAGE="$(aws sts get-caller-identity --query Account --output text).dkr.ecr.${AWS_REGION}.amazonaws.com/${ECR_REPOSITORY}:${TAG}"
+          else
+            IMAGE="$BUILT"
+          fi
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+          echo "Deploying $IMAGE"
+          echo "Running before: $(kubectl get deploy $K8S_DEPLOYMENT -n $K8S_NAMESPACE -o jsonpath='{.spec.template.spec.containers[0].image}')"
+
+      - name: Rolling update (one pod at a time)
+        run: |
+          kubectl set image deployment/$K8S_DEPLOYMENT $K8S_CONTAINER=${{ steps.img.outputs.image }} -n $K8S_NAMESPACE
+          kubectl annotate deployment/$K8S_DEPLOYMENT -n $K8S_NAMESPACE --overwrite \
+            kubernetes.io/change-cause="CD ${GITHUB_SHA::7} run ${GITHUB_RUN_ID}: ${{ steps.img.outputs.image }}"
+
+      - name: Wait until all pods run the new version
+        id: wait
+        run: kubectl rollout status deployment/$K8S_DEPLOYMENT -n $K8S_NAMESPACE --timeout=180s
+
+      - name: Roll back if the new version did not become ready
+        if: ${{ failure() && steps.wait.outcome == 'failure' }}
+        run: |
+          echo "::error::New version not healthy – rolling back"
+          kubectl rollout undo deployment/$K8S_DEPLOYMENT -n $K8S_NAMESPACE
+          kubectl rollout status deployment/$K8S_DEPLOYMENT -n $K8S_NAMESPACE --timeout=180s
+
+      - name: Summary
+        if: ${{ always() }}
+        run: |
+          {
+            echo "### CD – ${{ job.status }}"
+            echo "Image: \`${{ steps.img.outputs.image }}\`"
+            echo '```'
+            kubectl get pods -n $K8S_NAMESPACE -l app=$K8S_DEPLOYMENT -o wide
+            echo
+            kubectl rollout history deployment/$K8S_DEPLOYMENT -n $K8S_NAMESPACE | tail -n 5
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
