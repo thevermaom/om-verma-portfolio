@@ -3,3 +3,7 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: om
+  labels:
+    # EKS / ALB controller: a new pod only counts as Ready once the ALB says it is healthy,
+    # so a rolling update never removes an old pod before the ALB can use the new one
+    elbv2.k8s.aws/pod-readiness-gate-inject: enabled

@@ -30,6 +30,7 @@ spec:
       labels:
         app: web
     spec:
+      terminationGracePeriodSeconds: 45   # time allowed to finish after "stop" (must be > preStop sleep)
       initContainers:             # runs FIRST: wait until the database answers
         - name: wait-for-db
           image: busybox:1.36
@@ -48,6 +49,12 @@ spec:
           readinessProbe:
             httpGet: { path: /healthz, port: 8000 }
             periodSeconds: 5
+          # ZERO DOWNTIME behind the ALB: on "stop", keep serving 15 s so the ALB can stop
+          # sending traffic here first (built-in sleep action, no shell needed)
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 15
           resources:
             requests: { cpu: 50m, memory: 64Mi }
             limits:   { memory: 192Mi }

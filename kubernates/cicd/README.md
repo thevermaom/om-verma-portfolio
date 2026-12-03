@@ -33,6 +33,20 @@ gh variable set AWS_EKS_DEPLOY_ROLE_ARN --body "arn:aws:iam::430013478045:role/g
 ```
 (`create-access-entry` right after `create-role` may say "invalid principal": wait ~10 s and retry.)
 
+### Zero downtime behind the ALB (tested)
+
+The first CD run worked, but a probe every second saw **16 of 74 requests fail** during the rollout:
+Kubernetes was fine, the **ALB** lagged behind. Three fixes, then **98 / 98 requests OK** during a full rollout (52 s):
+
+| Problem | Fix | Where |
+|---|---|---|
+| New pod "Ready" before the ALB has registered and health-checked it → rollout removes old pods too early | **Pod readiness gate**: pod is Ready only when the ALB target is healthy | label `elbv2.k8s.aws/pod-readiness-gate-inject: enabled` on namespace `om` (`eks/manifests/00-namespace.yaml`) |
+| Old pod exits at once, ALB still sends it requests for a few seconds → 502/504 | `preStop: sleep 15` + `terminationGracePeriodSeconds: 45` | `05-web-deployment.yaml` |
+| ALB keeps a removed pod in "draining" for 300 s, health checks every 15 s | `deregistration_delay=30`, health check every 5 s (timeout 3 s, must be < interval), healthy after 2 | annotations in `07-ingress.yaml` |
+
+Check: `kubectl get pods -n om -l app=web -o custom-columns=POD:.metadata.name,GATES:.spec.readinessGates[*].conditionType`
+(gates appear only on pods created after the namespace label).
+
 ### Deploy or roll back by hand
 
 ```powershell
