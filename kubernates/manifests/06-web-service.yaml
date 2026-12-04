@@ -1,14 +1,16 @@
 # Opens the website to the browser: localhost:30080 -> web pods (05) on port 8000
+#
+#   browser → localhost:30080 → kind node :30080 (NodePort) → Service web :80 → a web pod :8000
 apiVersion: v1
 kind: Service
 metadata:
   name: web
   namespace: om
 spec:
-  type: NodePort
+  type: NodePort                  # opens the same port (30080) on every node → reachable from outside the cluster
   selector:
-    app: web
+    app: web                      # load-balances over all pods labelled app=web (the 3 replicas)
   ports:
-    - port: 80
-      targetPort: 8000
-      nodePort: 30080             # mapped to the laptop in ../kind-config.yaml
+    - port: 80                    # Service port inside the cluster (http://web)
+      targetPort: 8000            # the app (gunicorn) listens on 8000 inside the pod
+      nodePort: 30080             # mapped to the laptop in ../kind-config.yaml (allowed range 30000-32767)

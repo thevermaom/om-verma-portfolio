@@ -1,29 +1,35 @@
 # Permission for Prometheus to find the nodes and read their container metrics (cAdvisor).
 # RBAC = ServiceAccount (an identity) + ClusterRole (what it may do) + Binding (glue).
+#
+#   pod prometheus ──runs as──→ ServiceAccount prometheus ──bound to──→ ClusterRole prometheus (read nodes)
+
+# 1) The identity the Prometheus pod runs as (03: serviceAccountName: prometheus)
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: prometheus
   namespace: monitoring
 ---
+# 2) WHAT is allowed. "Cluster"Role = valid in the whole cluster (nodes don't belong to a namespace).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: prometheus
 rules:
-  - apiGroups: [""]
-    resources: ["nodes", "nodes/proxy", "nodes/metrics"]
+  - apiGroups: [""]                          # "" = the core API group (nodes, pods, services…)
+    resources: ["nodes", "nodes/proxy", "nodes/metrics"]   # the node list + its metrics pages
     verbs: ["get", "list", "watch"]          # read-only
 ---
+# 3) The glue: give ClusterRole "prometheus" to ServiceAccount "prometheus"
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
   name: prometheus
-roleRef:
+roleRef:                                     # which role…
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: prometheus
-subjects:
+subjects:                                    # …to whom
   - kind: ServiceAccount
     name: prometheus
     namespace: monitoring

@@ -1,37 +1,39 @@
 # The website: Student Records (code in ../student-app/)
+# Deployment = "keep 3 identical copies (pods) of the website running; replace any that die".
+# Build + load the image first:  docker build -t student-app:1.0 student-app ; kind load docker-image student-app:1.0 --name learn
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: web
   namespace: om
 spec:
-  replicas: 3
+  replicas: 3                     # 3 pods → if one crashes, the other 2 keep serving
   selector:
     matchLabels:
-      app: web
-  template:
+      app: web                    # this Deployment owns pods with label app=web…
+  template:                       # …and this is the "recipe" for each pod
     metadata:
       labels:
-        app: web
+        app: web                  # must match the selector above (and the Service, 06)
     spec:
       initContainers:             # runs FIRST: wait until the database answers
         - name: wait-for-db
-          image: busybox:1.36
+          image: busybox:1.36     # tiny Linux image with "nc" (netcat)
           command: ["sh", "-c", "until nc -z postgres 5432; do echo waiting for db; sleep 2; done"]
       containers:
         - name: web
           image: student-app:1.0            # built locally, loaded into kind
           imagePullPolicy: IfNotPresent     # don't download it, it's already on the nodes
           ports:
-            - containerPort: 8000
-          envFrom:
+            - containerPort: 8000           # the app listens here (see student-app/Dockerfile)
+          envFrom:                          # turn every key of these into an environment variable
             - configMapRef:
                 name: db-config             # DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_SSLMODE (01)
             - secretRef:
                 name: db-secret             # DB_PASSWORD (02)
-          readinessProbe:
-            httpGet: { path: /healthz, port: 8000 }
-            periodSeconds: 5
+          readinessProbe:                   # "is this pod ready for traffic?" – the Service only uses ready pods
+            httpGet: { path: /healthz, port: 8000 }   # app answers "ok" (app.py → healthz)
+            periodSeconds: 5                # check every 5 s
           resources:
-            requests: { cpu: 50m, memory: 64Mi }
-            limits:   { memory: 192Mi }
+            requests: { cpu: 50m, memory: 64Mi }   # reserved for the pod (50m = 5% of one CPU core)
+            limits:   { memory: 192Mi }            # more memory than this → the container is killed (OOMKilled)

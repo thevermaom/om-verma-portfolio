@@ -1,3 +1,8 @@
+/* Styles for my portfolio website (index.html).
+   Order: colours + fonts (variables) → base elements → header/menu → hero → each page section → footer → screen-size rules.
+   Used by docker00/Dockerfile (nginx image) and by terraform/website.tf (copied to the EC2 server). */
+
+/* ---------- design variables: colours, fonts, sizes used everywhere below as var(--name) ---------- */
 :root {
   color-scheme: light;
   --ink: #171d18;
@@ -13,6 +18,7 @@
   --sans: Inter, "Segoe UI", Arial, sans-serif;
 }
 
+/* ---------- base: every element measures width including padding + border ---------- */
 * {
   box-sizing: border-box;
 }
@@ -22,6 +28,7 @@ html {
   scroll-padding-top: 86px;
 }
 
+/* ---------- page defaults: font, background, links, headings ---------- */
 body {
   margin: 0;
   background: var(--paper);
@@ -46,6 +53,7 @@ button:focus-visible {
   outline-offset: 4px;
 }
 
+/* ---------- 'Skip to content' link: hidden until you press Tab (keyboard / screen-reader users) ---------- */
 .skip-link {
   position: fixed;
   z-index: 20;
@@ -76,6 +84,7 @@ button:focus-visible {
   border: 0;
 }
 
+/* ---------- top bar: name/logo + navigation (stays at the top while scrolling) ---------- */
 .site-header {
   position: absolute;
   z-index: 5;
@@ -120,6 +129,7 @@ button:focus-visible {
   letter-spacing: 0.015em;
 }
 
+/* ---------- navigation links (on phones it becomes a drop-down, opened by script.js) ---------- */
 .navigation {
   display: flex;
   align-items: center;
@@ -148,10 +158,12 @@ button:focus-visible {
   margin-left: 8px;
 }
 
+/* ---------- the ☰ menu button (only shown on small screens, see @media rules at the end) ---------- */
 .menu-toggle {
   display: none;
 }
 
+/* ---------- HERO: the big first screen – name, title, summary, buttons ---------- */
 .hero {
   position: relative;
   display: flex;
@@ -260,6 +272,7 @@ button:focus-visible {
   margin-top: 34px;
 }
 
+/* ---------- buttons (e.g. 'Contact me', 'Download CV') ---------- */
 .button {
   display: inline-flex;
   min-height: 48px;
@@ -446,6 +459,7 @@ button:focus-visible {
   margin-left: auto;
 }
 
+/* ---------- shared layout for every content section (About, Experience, Skills, Projects, Education) ---------- */
 .section-wrap {
   padding: 112px 10%;
 }
@@ -666,6 +680,7 @@ button:focus-visible {
   font-style: italic;
 }
 
+/* ---------- EXPERIENCE: list of jobs ---------- */
 .experience-list {
   display: grid;
   gap: 10px;
@@ -1105,6 +1120,7 @@ button:focus-visible {
   color: var(--acid);
 }
 
+/* ---------- FOOTER: copyright line (the year is filled in by script.js) ---------- */
 .site-footer {
   display: flex;
   min-height: 70px;
@@ -1128,6 +1144,8 @@ button:focus-visible {
   font-size: 11px;
 }
 
+/* ---------- SCREEN-SIZE RULES (responsive design) ---------- */
+/* very wide screens: allow a wider layout */
 @media (min-width: 1500px) {
   .hero {
     min-height: 810px;
@@ -1139,6 +1157,7 @@ button:focus-visible {
   }
 }
 
+/* tablets and small laptops (≤ 900px): fewer columns, the ☰ menu replaces the link bar */
 @media (max-width: 900px) {
   .site-header {
     padding-right: 5%;
@@ -1194,6 +1213,7 @@ button:focus-visible {
   }
 }
 
+/* phones (≤ 650px): everything in one column, smaller text */
 @media (max-width: 650px) {
   html {
     scroll-padding-top: 70px;
@@ -1524,6 +1544,7 @@ button:focus-visible {
   }
 }
 
+/* people who turned OFF animations in their system settings: stop all motion */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

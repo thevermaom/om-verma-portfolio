@@ -1,5 +1,9 @@
 # Loki: stores LOGS (Prometheus stores numbers, Loki stores text lines). API on port 3100.
 # Single-process mode, logs kept on an emptyDir for 2 days (lost if the pod restarts).
+#
+#   pods write logs → Alloy (10) collects them → pushes to Loki :3100 → Grafana (06) searches them
+#
+# 1) Loki's settings file (mounted as /etc/loki/loki.yaml)
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -11,13 +15,13 @@ data:
     server:
       http_listen_port: 3100
     common:
-      path_prefix: /loki
+      path_prefix: /loki             # base folder for all its files (the emptyDir below)
       replication_factor: 1          # only one copy, only one Loki
-      ring:
+      ring:                          # how several Loki instances would find each other…
         kvstore:
-          store: inmemory
+          store: inmemory            # …not needed with one instance: keep it in memory
       storage:
-        filesystem:
+        filesystem:                  # save logs as files on the local disk (no S3 needed)
           chunks_directory: /loki/chunks
           rules_directory: /loki/rules
     schema_config:                   # how logs are laid out on disk
@@ -31,13 +35,14 @@ data:
             period: 24h
     limits_config:
       retention_period: 48h          # delete logs older than 2 days
-    compactor:
+    compactor:                       # background job that merges files and deletes old logs
       working_directory: /loki/compactor
-      retention_enabled: true
+      retention_enabled: true        # actually apply retention_period above
       delete_request_store: filesystem
     analytics:
-      reporting_enabled: false
+      reporting_enabled: false       # don't send usage statistics to Grafana Labs
 ---
+# 2) Loki itself (1 pod)
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -56,17 +61,17 @@ spec:
       containers:
         - name: loki
           image: grafana/loki:3.3.2
-          args: ["-config.file=/etc/loki/loki.yaml"]
+          args: ["-config.file=/etc/loki/loki.yaml"]   # use the settings from 1)
           ports:
             - containerPort: 3100
           volumeMounts:
             - name: config
-              mountPath: /etc/loki
+              mountPath: /etc/loki    # loki.yaml
             - name: data
-              mountPath: /loki
+              mountPath: /loki        # the stored logs
           readinessProbe:
             httpGet: { path: /ready, port: 3100 }
-            initialDelaySeconds: 15
+            initialDelaySeconds: 15   # Loki needs a few seconds to start; don't check before that
             periodSeconds: 10
           resources:
             requests: { cpu: 50m, memory: 128Mi }
@@ -75,8 +80,9 @@ spec:
         - name: config
           configMap: { name: loki-config }
         - name: data
-          emptyDir: {}
+          emptyDir: {}                # temporary folder, deleted with the pod
 ---
+# 3) stable name: Alloy pushes to and Grafana reads from http://loki.monitoring.svc:3100
 apiVersion: v1
 kind: Service
 metadata:

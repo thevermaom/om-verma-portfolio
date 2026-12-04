@@ -3,12 +3,15 @@
 #   path-based:  http://<ALB>/path2                       → website2
 #   host-based:  Host: website2.omverma.trade               → website2
 #                Host: student-app.omverma.trade, /path2    → website2
+
+# nginx settings: answer every path with a small green HTML page
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: website2-nginx
   namespace: om
 data:
+  # mounted as /etc/nginx/conf.d/default.conf; $hostname = pod name, $host = domain, $request_uri = path
   default.conf: |
     server {
       listen 80;
@@ -24,7 +27,7 @@ metadata:
   name: website2
   namespace: om
 spec:
-  replicas: 2
+  replicas: 2                       # 2 pods → refresh and watch the pod name change
   selector:
     matchLabels:
       app: website2
@@ -40,17 +43,18 @@ spec:
             - containerPort: 80
           volumeMounts:
             - name: conf
-              mountPath: /etc/nginx/conf.d
-          readinessProbe:
+              mountPath: /etc/nginx/conf.d    # replaces nginx's default.conf with ours
+          readinessProbe:                     # ready = nginx answers on "/"
             httpGet: { path: /, port: 80 }
             periodSeconds: 5
           resources:
             requests: { cpu: 10m, memory: 16Mi }
             limits:   { memory: 64Mi }
-      volumes:
+      volumes:                                # the ConfigMap above, as a folder of files
         - name: conf
           configMap: { name: website2-nginx }
 ---
+# ClusterIP = internal only. Reached from outside only through the ALB Ingress (07).
 apiVersion: v1
 kind: Service
 metadata:

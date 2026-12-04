@@ -1,50 +1,52 @@
 # The PostgreSQL database.
 # StatefulSet (not Deployment) = fixed name "postgres-0" + its own disk that survives restarts.
+# Delete the pod → it comes back with the SAME name and the SAME disk (students are still there).
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: postgres
   namespace: om
 spec:
-  serviceName: postgres
-  replicas: 1
+  serviceName: postgres           # the Service (03) that gives the pod its DNS name
+  replicas: 1                     # one database (no replication in this lab)
   selector:
     matchLabels:
       app: postgres
-  template:
+  template:                       # recipe for the pod
     metadata:
       labels:
-        app: postgres
+        app: postgres             # Service "postgres" (03) finds the pod by this label
     spec:
       containers:
         - name: postgres
-          image: postgres:16-alpine
+          image: postgres:16-alpine   # official PostgreSQL 16 image (small Alpine version)
           ports:
             - containerPort: 5432
           env:                    # the postgres image reads these on FIRST start only
-            - name: POSTGRES_DB
+            - name: POSTGRES_DB           # create this database
               valueFrom: { configMapKeyRef: { name: db-config, key: DB_NAME } }
-            - name: POSTGRES_USER
+            - name: POSTGRES_USER         # create this user
               valueFrom: { configMapKeyRef: { name: db-config, key: DB_USER } }
-            - name: POSTGRES_PASSWORD
+            - name: POSTGRES_PASSWORD     # with this password (from the Secret, 02)
               valueFrom: { secretKeyRef: { name: db-secret, key: DB_PASSWORD } }
             - name: PGDATA        # data folder inside the disk
-              value: /var/lib/postgresql/data/pgdata
+              value: /var/lib/postgresql/data/pgdata   # a sub-folder, because the disk's root may hold "lost+found"
           volumeMounts:
-            - name: data
-              mountPath: /var/lib/postgresql/data
+            - name: data                          # the disk from volumeClaimTemplates below…
+              mountPath: /var/lib/postgresql/data # …appears here inside the container
           readinessProbe:         # "can postgres accept connections?"
-            exec:
+            exec:                 # run a command inside the container; exit code 0 = ready
               command: ["sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
             periodSeconds: 5
           resources:
-            requests: { cpu: 100m, memory: 128Mi }
-            limits:   { memory: 256Mi }
+            requests: { cpu: 100m, memory: 128Mi }   # reserved: 0.1 CPU core, 128 MB
+            limits:   { memory: 256Mi }              # hard memory cap
   volumeClaimTemplates:           # creates the disk "data-postgres-0" (1Gi)
     - metadata:
         name: data
       spec:
-        accessModes: ["ReadWriteOnce"]
+        accessModes: ["ReadWriteOnce"]   # one node at a time can use the disk
+        # (no storageClassName = the cluster's default: kind "standard" = a folder on the laptop)
         resources:
           requests:
-            storage: 1Gi
+            storage: 1Gi                 # disk size

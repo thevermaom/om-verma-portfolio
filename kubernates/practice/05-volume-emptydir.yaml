@@ -14,7 +14,7 @@ spec:
     - name: shared                 # ← name...
       emptyDir: {}
   containers:
-    - name: writer
+    - name: writer                 # container 1: adds a line with the time every 5 s
       image: busybox:1.36
       command: ["sh", "-c", "while true; do echo \"$(date +%T) written by writer\" >> /shared/log.txt; sleep 5; done"]
       volumeMounts:
@@ -23,7 +23,7 @@ spec:
       resources:
         requests: { cpu: 5m, memory: 8Mi }
         limits:   { memory: 32Mi }
-    - name: reader
+    - name: reader                 # container 2: prints every new line → kubectl logs volume-emptydir -c reader -n practice
       image: busybox:1.36
       command: ["sh", "-c", "touch /shared/log.txt; tail -f /shared/log.txt"]
       volumeMounts:

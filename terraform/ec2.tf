@@ -1,9 +1,14 @@
+# THE SERVER: firewall + SSH key + Ubuntu EC2 instance in the public subnet (network.tf).
+#   browser → load balancer (demo-alb-sg, made by hand) → port 80 on this server (nginx, website.tf)
+#   my laptop → SSH port 22 (only from var.my_ip) → this server
+# "data" blocks = LOOK UP something that already exists; "resource" blocks = CREATE something.
+
 # 1) Find the latest official Ubuntu 24.04 image
 data "aws_ami" "ubuntu" {
   most_recent = true
   owners      = ["099720109477"] # Canonical, the official publisher of Ubuntu
 
-  filter {
+  filter { # only images whose name matches this pattern (* = any date)
     name   = "name"
     values = ["ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-amd64-server-*"]
   }
@@ -61,11 +66,11 @@ resource "aws_key_pair" "this" {
 resource "aws_instance" "web" {
   for_each = toset(["a"]) # only server "a" (the master copy for the AMI / auto scaling)
 
-  ami                    = data.aws_ami.ubuntu.id
-  instance_type          = "t3.micro"
-  subnet_id              = aws_subnet.public.id # both in the public subnet
-  vpc_security_group_ids = [aws_security_group.ec2_sg.id]
-  key_name               = aws_key_pair.this.key_name
+  ami                    = data.aws_ami.ubuntu.id         # the Ubuntu image found in 1)
+  instance_type          = "t3.micro"                     # 2 vCPU, 1 GB RAM (free-tier size)
+  subnet_id              = aws_subnet.public.id           # both in the public subnet
+  vpc_security_group_ids = [aws_security_group.ec2_sg.id] # the firewall from 2)
+  key_name               = aws_key_pair.this.key_name     # the SSH key from 3)
 
   tags = { Name = "demo-web-${each.key}" } # demo-web-a, demo-web-b
 
@@ -75,6 +80,7 @@ resource "aws_instance" "web" {
 }
 
 # The old single server IS server "a". Keep it, don't recreate it.
+# ("moved" = rename in Terraform's state only; nothing changes in AWS)
 moved {
   from = aws_instance.ubuntu
   to   = aws_instance.web["a"]

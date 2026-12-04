@@ -7,7 +7,7 @@ metadata:
   name: grafana-login
   namespace: monitoring
 type: Opaque
-stringData:
+stringData:                                # Grafana reads GF_* environment variables as its settings (08: envFrom)
   GF_SECURITY_ADMIN_USER: "admin"
   GF_SECURITY_ADMIN_PASSWORD: "admin123"
 ---
@@ -22,11 +22,11 @@ data:
     apiVersion: 1
     datasources:
       - name: Prometheus
-        uid: prometheus
+        uid: prometheus                  # fixed id – the dashboard JSON (07) refers to it
         type: prometheus
-        access: proxy
-        url: http://prometheus.monitoring.svc:9090
-        isDefault: true
+        access: proxy                    # the Grafana SERVER fetches the data (not your browser)
+        url: http://prometheus.monitoring.svc:9090   # Service from 03
+        isDefault: true                  # used when a panel doesn't name a source
       - name: Loki                       # logs (09-loki.yaml)
         uid: loki
         type: loki
@@ -44,7 +44,7 @@ data:
     apiVersion: 1
     providers:
       - name: default
-        folder: Kubernetes
-        type: file
+        folder: Kubernetes               # Grafana folder the dashboards appear in
+        type: file                       # read dashboards from files…
         options:
-          path: /etc/grafana/dashboards
+          path: /etc/grafana/dashboards  # …in this folder (the ConfigMap from 07 is mounted here, see 08)

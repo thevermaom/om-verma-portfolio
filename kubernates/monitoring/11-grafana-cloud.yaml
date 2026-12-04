@@ -77,6 +77,7 @@ data:
       }
     }
 ---
+# A second Alloy (separate from 10) that only talks to Grafana Cloud
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -129,6 +130,7 @@ spec:
         - name: data
           emptyDir: {}
 ---
+# Stable name: Prometheus sends to http://alloy-cloud.monitoring.svc:9999 (02 remote_write)
 apiVersion: v1
 kind: Service
 metadata:

@@ -1,9 +1,15 @@
+# kind = "Kubernetes IN Docker": a practice cluster on my laptop, every "node" is a Docker container.
+#
+# Create:  kind create cluster --name learn --config kind-config.yaml     (kubectl context: kind-learn)
+# Delete:  kind delete cluster --name learn
+#
+# 3 nodes: 1 control plane (the brain: API server, scheduler, etcd) + 2 workers (run the app pods).
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 nodes:
   - role: control-plane        # the brain
-    extraPortMappings:
-      - containerPort: 30080   # port inside the cluster...
+    extraPortMappings:         # open a door from the laptop into the cluster
+      - containerPort: 30080   # port inside the cluster (the NodePort of Service "web", manifests/06)...
         hostPort: 30080        # ...opened on your laptop as localhost:30080
   - role: worker               # node 1
   - role: worker               # node 2

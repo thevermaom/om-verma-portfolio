@@ -1,4 +1,5 @@
 # The "room" everything else lives in
+# Every other file in manifests/ says "namespace: om". Apply all: kubectl apply -f eks/manifests/
 apiVersion: v1
 kind: Namespace
 metadata:

@@ -8,40 +8,40 @@ metadata:
   name: postgres
   namespace: om
 spec:
-  serviceName: postgres
-  replicas: 1
+  serviceName: postgres           # the Service (03) that gives the pod its DNS name
+  replicas: 1                     # one database (no replication in this lab)
   selector:
     matchLabels:
       app: postgres
-  template:
+  template:                       # recipe for the pod
     metadata:
       labels:
-        app: postgres
+        app: postgres             # Service "postgres" (03) finds the pod by this label
     spec:
       containers:
         - name: postgres
-          image: postgres:16-alpine
+          image: postgres:16-alpine   # official PostgreSQL 16 image (small Alpine version)
           ports:
             - containerPort: 5432
           env:                    # the postgres image reads these on FIRST start only
-            - name: POSTGRES_DB
+            - name: POSTGRES_DB           # create this database
               valueFrom: { configMapKeyRef: { name: db-config, key: DB_NAME } }
-            - name: POSTGRES_USER
+            - name: POSTGRES_USER         # create this user
               valueFrom: { configMapKeyRef: { name: db-config, key: DB_USER } }
-            - name: POSTGRES_PASSWORD
+            - name: POSTGRES_PASSWORD     # from Secret db-secret – on EKS synced from AWS Secrets Manager (12)
               valueFrom: { secretKeyRef: { name: db-secret, key: DB_PASSWORD } }
             - name: PGDATA        # a sub-folder: a new EBS disk has a "lost+found" folder at its top
               value: /var/lib/postgresql/data/pgdata
           volumeMounts:
-            - name: data
-              mountPath: /var/lib/postgresql/data
+            - name: data                          # the EBS disk from volumeClaimTemplates below…
+              mountPath: /var/lib/postgresql/data # …appears here inside the container
           readinessProbe:         # "can postgres accept connections?"
-            exec:
+            exec:                 # run a command inside the container; exit code 0 = ready
               command: ["sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
             periodSeconds: 5
           resources:
-            requests: { cpu: 100m, memory: 128Mi }
-            limits:   { memory: 256Mi }
+            requests: { cpu: 100m, memory: 128Mi }   # reserved: 0.1 CPU core, 128 MB
+            limits:   { memory: 256Mi }              # hard memory cap
   volumeClaimTemplates:           # creates PVC "data-postgres-0" → AWS creates a 1Gi EBS disk
     - metadata:
         name: data

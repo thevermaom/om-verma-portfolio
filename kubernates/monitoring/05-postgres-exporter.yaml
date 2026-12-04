@@ -19,6 +19,8 @@ data:
             usage: "GAUGE"
             description: "Exact number of rows in the students table"
 ---
+# The exporter program: connects to postgres, answers http://postgres-exporter.om.svc:9187/metrics
+# (Prometheus collects it – 02, job "postgres")
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -41,16 +43,16 @@ spec:
             - --extend.query-path=/etc/exporter/queries.yaml   # run our own queries too
           volumeMounts:
             - name: queries
-              mountPath: /etc/exporter
-          env:
-            - name: DATA_SOURCE_URI
+              mountPath: /etc/exporter          # queries.yaml from the ConfigMap above
+          env:                                  # how to log in to the database
+            - name: DATA_SOURCE_URI             # host:port/database
               value: "postgres.om.svc.cluster.local:5432/portfolio_db?sslmode=disable"
-            - name: DATA_SOURCE_USER
+            - name: DATA_SOURCE_USER            # same user as the app (01-db-configmap)
               valueFrom: { configMapKeyRef: { name: db-config, key: DB_USER } }
-            - name: DATA_SOURCE_PASS
+            - name: DATA_SOURCE_PASS            # same password as the app (Secret db-secret)
               valueFrom: { secretKeyRef: { name: db-secret, key: DB_PASSWORD } }
           ports:
-            - containerPort: 9187
+            - containerPort: 9187               # the exporter's standard port
           resources:
             requests: { cpu: 20m, memory: 32Mi }
             limits:   { memory: 128Mi }
@@ -58,6 +60,7 @@ spec:
         - name: queries
           configMap: { name: postgres-exporter-queries }
 ---
+# stable name for Prometheus: postgres-exporter.om.svc:9187
 apiVersion: v1
 kind: Service
 metadata:

@@ -1,4 +1,6 @@
 # Prometheus: collects and stores the numbers. UI on port 9090.
+# Every 15 s it calls the /metrics pages listed in 02-prometheus-config.yaml and saves the values.
+# Open the UI:  kubectl port-forward -n monitoring svc/prometheus 9090:9090   → http://localhost:9090
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -18,9 +20,9 @@ spec:
       containers:
         - name: prometheus
           image: prom/prometheus:v2.55.1
-          args:
-            - --config.file=/etc/prometheus/prometheus.yml
-            - --storage.tsdb.path=/prometheus
+          args:                                    # command-line options for Prometheus
+            - --config.file=/etc/prometheus/prometheus.yml   # the config from 02
+            - --storage.tsdb.path=/prometheus                # where the data is saved
             - --storage.tsdb.retention.time=2d   # keep 2 days of data
           ports:
             - containerPort: 9090
@@ -29,7 +31,7 @@ spec:
               mountPath: /etc/prometheus      # prometheus.yml from 02
             - name: data
               mountPath: /prometheus
-          readinessProbe:
+          readinessProbe:                     # ready = Prometheus' own health page answers
             httpGet: { path: /-/ready, port: 9090 }
             periodSeconds: 10
           resources:
@@ -42,6 +44,7 @@ spec:
         - name: data
           emptyDir: {}                        # simple: data is lost if the pod restarts
 ---
+# Stable name "prometheus" inside the cluster – Grafana (06) reads data from http://prometheus.monitoring.svc:9090
 apiVersion: v1
 kind: Service
 metadata:

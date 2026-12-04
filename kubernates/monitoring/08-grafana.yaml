@@ -1,4 +1,8 @@
 # Grafana: draws dashboards from Prometheus data. UI on port 3000.
+# Everything is set up from files ("provisioning"), so no clicking is needed after a restart:
+#   06 → where the data is (Prometheus + Loki) and where to find dashboards
+#   07 → the dashboard itself (JSON)
+# Open:  kubectl port-forward -n monitoring svc/grafana 3000:3000   → http://localhost:3000
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -17,12 +21,12 @@ spec:
       containers:
         - name: grafana
           image: grafana/grafana:11.3.0
-          envFrom:
+          envFrom:                                      # every key of the Secret becomes an env var
             - secretRef:
                 name: grafana-login                     # admin / admin123 (06)
           ports:
             - containerPort: 3000
-          volumeMounts:
+          volumeMounts:                                 # each ConfigMap appears as a folder of files
             - name: datasources
               mountPath: /etc/grafana/provisioning/datasources   # where Prometheus is (06)
             - name: dashboard-provider
@@ -30,8 +34,8 @@ spec:
             - name: dashboards
               mountPath: /etc/grafana/dashboards                 # the dashboard JSON (07)
             - name: data
-              mountPath: /var/lib/grafana
-          readinessProbe:
+              mountPath: /var/lib/grafana                        # Grafana's own database (users, settings)
+          readinessProbe:                               # ready = Grafana's health API answers
             httpGet: { path: /api/health, port: 3000 }
             periodSeconds: 10
           resources:
@@ -45,8 +49,9 @@ spec:
         - name: dashboards
           configMap: { name: grafana-dashboard-student-app }
         - name: data
-          emptyDir: {}
+          emptyDir: {}                                  # lost on restart – fine, everything comes back from 06/07
 ---
+# Stable name "grafana" inside the cluster (port-forward connects to this)
 apiVersion: v1
 kind: Service
 metadata:

@@ -10,15 +10,17 @@ metadata:
   name: alloy
   namespace: monitoring
 ---
+# what Alloy may do: read pods and their logs, in every namespace (read-only)
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: alloy
 rules:
   - apiGroups: [""]
-    resources: ["pods", "pods/log", "namespaces", "nodes"]
+    resources: ["pods", "pods/log", "namespaces", "nodes"]   # pods/log = the same thing "kubectl logs" reads
     verbs: ["get", "list", "watch"]
 ---
+# glue: give that role to ServiceAccount alloy
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
@@ -46,6 +48,8 @@ data:
     }
 
     // 2. Turn Kubernetes info into short labels to search by
+    //    (__meta_kubernetes_… = long internal names → copy them into "namespace", "pod", "container", "app")
+    //    In Grafana you then search e.g. {namespace="om", app="web"}
     discovery.relabel "pods" {
       targets = discovery.kubernetes.pods.targets
       rule {
@@ -79,6 +83,8 @@ data:
       }
     }
 ---
+# Alloy itself – ONE pod reads the logs of all pods through the Kubernetes API
+# (bigger clusters run it as a DaemonSet, one per node, reading log files from disk)
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -94,15 +100,15 @@ spec:
       labels:
         app: alloy
     spec:
-      serviceAccountName: alloy
+      serviceAccountName: alloy                         # permissions from above
       containers:
         - name: alloy
           image: grafana/alloy:v1.5.1
           args:
-            - run
-            - /etc/alloy/config.alloy
+            - run                                       # "alloy run <config file>"
+            - /etc/alloy/config.alloy                   # the config from the ConfigMap above
             - --server.http.listen-addr=0.0.0.0:12345   # Alloy's own UI
-            - --storage.path=/var/lib/alloy/data
+            - --storage.path=/var/lib/alloy/data        # remembers how far it has read each log
           ports:
             - containerPort: 12345
           volumeMounts:
@@ -119,6 +125,7 @@ spec:
         - name: data
           emptyDir: {}
 ---
+# Alloy's UI: kubectl port-forward -n monitoring svc/alloy 12345:12345 → http://localhost:12345 (shows the pipeline)
 apiVersion: v1
 kind: Service
 metadata:

@@ -1,5 +1,12 @@
 <!doctype html>
+<!--
+  My portfolio website: ONE static page (no backend, no database).
+  Files: index.html (content) + styles.css (look) + script.js (menu button + footer year).
+  Served by nginx: docker00/Dockerfile (container) or terraform/website.tf (EC2 server).
+  Each <section id="…"> is one part of the page; the menu links jump to them (#about, #experience …).
+-->
 <html lang="en">
+<!-- HEAD: page settings for the browser (title, language, mobile scaling, CSS + JS files) – not shown on the page -->
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -13,9 +20,11 @@
     <link rel="stylesheet" href="styles.css" />
     <script src="script.js" defer></script>
   </head>
+<!-- BODY: everything visible on the page -->
   <body>
     <a class="skip-link" href="#main">Skip to content</a>
 
+<!-- HEADER: top bar with my name and the menu -->
     <header class="site-header">
       <a class="brand" href="#home" aria-label="Om Verma, home">
         <span class="brand-mark">OV<span>.</span></span>
@@ -26,6 +35,7 @@
         <span></span>
         <span class="sr-only">Toggle navigation</span>
       </button>
+<!-- NAVIGATION: links to the sections below (#home, #about …). On phones it opens with the ☰ button (script.js) -->
       <nav class="navigation" id="primary-nav" aria-label="Main navigation">
         <a href="#about">About</a>
         <a href="#experience">Experience</a>
@@ -35,7 +45,9 @@
       </nav>
     </header>
 
+<!-- MAIN CONTENT -->
     <main id="main">
+<!-- HERO: first screen – name, role, short summary, buttons -->
       <section class="hero" id="home" aria-labelledby="hero-title">
         <div class="hero-grid">
           <div class="hero-copy">
@@ -76,6 +88,7 @@
         </div>
       </section>
 
+<!-- ABOUT: who I am -->
       <section class="intro section-wrap" id="about" aria-labelledby="about-title">
         <div class="section-kicker"><span>01</span> A LITTLE ABOUT ME</div>
         <div class="intro-content">
@@ -99,6 +112,7 @@
         </div>
       </section>
 
+<!-- EXPERIENCE: jobs, newest first -->
       <section class="experience section-wrap section-tinted" id="experience" aria-labelledby="experience-title">
         <div class="section-kicker"><span>02</span> WHERE I’VE BEEN</div>
         <div class="section-heading">
@@ -147,6 +161,7 @@
         </div>
       </section>
 
+<!-- TOOLKIT: skills and tools I use -->
       <section class="toolkit section-wrap" aria-labelledby="toolkit-title">
         <div class="section-kicker"><span>03</span> MY TOOLKIT</div>
         <div class="section-heading">
@@ -181,6 +196,7 @@
         </div>
       </section>
 
+<!-- PROJECTS: things I built -->
       <section class="project section-wrap section-tinted" id="projects" aria-labelledby="projects-title">
         <div class="section-kicker"><span>04</span> THINGS I’VE MADE</div>
         <div class="section-heading">
@@ -214,6 +230,7 @@
         </article>
       </section>
 
+<!-- EDUCATION: degrees / courses -->
       <section class="education section-wrap" id="education" aria-labelledby="education-title">
         <div class="section-kicker"><span>05</span> THE FOUNDATION</div>
         <div class="section-heading">
@@ -245,6 +262,7 @@
         </div>
       </section>
 
+<!-- CONTACT: how to reach me -->
       <section class="contact" id="contact" aria-labelledby="contact-title">
         <div class="contact-inner">
           <div class="section-kicker section-kicker-light"><span>06</span> YOUR TURN</div>
@@ -263,6 +281,7 @@
               </div>
             </div>
           </div>
+<!-- FOOTER: copyright; <span id="current-year"> gets the year from script.js -->
           <footer class="site-footer">
             <a class="brand footer-brand" href="#home"><span class="brand-mark">OV<span>.</span></span><span class="brand-name">Om Verma</span></a>
             <span>Designed with care. Built for the web.</span>

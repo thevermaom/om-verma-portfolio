@@ -1,3 +1,5 @@
-flask==3.1.1
-gunicorn==23.0.0
-psycopg[binary]==3.2.9
+# Python libraries the app needs (installed by "pip install -r requirements.txt" in the Dockerfile).
+# Exact versions (==) so every build gets the same thing.
+flask==3.1.1             # web framework: routes like @app.get("/"), HTML templates
+gunicorn==23.0.0         # production web server that runs the Flask app (Dockerfile CMD)
+psycopg[binary]==3.2.9   # PostgreSQL driver; [binary] = comes with the C library, nothing to compile

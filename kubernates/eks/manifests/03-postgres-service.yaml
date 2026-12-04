@@ -1,13 +1,15 @@
 # Gives the database the stable name "postgres" inside the cluster.
 # Internal only: not reachable from the browser.
+# Why: pod IPs change on every restart; a Service keeps one fixed name + IP and forwards to the pod.
 apiVersion: v1
 kind: Service
 metadata:
-  name: postgres
+  name: postgres                  # DNS name: postgres.om.svc.cluster.local
   namespace: om
 spec:
+  # (no "type:" = ClusterIP, the default: reachable only inside the cluster)
   selector:
     app: postgres                 # send traffic to pods labelled app=postgres (04)
   ports:
-    - port: 5432
-      targetPort: 5432
+    - port: 5432                  # port the Service listens on
+      targetPort: 5432            # port on the pod it forwards to

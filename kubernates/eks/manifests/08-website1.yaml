@@ -12,6 +12,8 @@ metadata:
   name: website1-nginx
   namespace: om
 data:
+  # mounted into the pod as /etc/nginx/conf.d/default.conf (see volumeMounts below)
+  # $hostname = pod name, $host = domain the browser asked for, $request_uri = path (nginx fills them in)
   default.conf: |
     server {
       listen 80;
@@ -38,19 +40,19 @@ spec:
     spec:
       containers:
         - name: nginx
-          image: nginx:1.27-alpine
+          image: nginx:1.27-alpine          # official nginx web server (small Alpine version)
           ports:
             - containerPort: 80
           volumeMounts:
             - name: conf
               mountPath: /etc/nginx/conf.d    # replaces nginx's default.conf with ours
-          readinessProbe:
+          readinessProbe:                     # ready = nginx answers on "/"
             httpGet: { path: /, port: 80 }
             periodSeconds: 5
           resources:
-            requests: { cpu: 10m, memory: 16Mi }
+            requests: { cpu: 10m, memory: 16Mi }   # tiny: 1% of a CPU core, 16 MB
             limits:   { memory: 64Mi }
-      volumes:
+      volumes:                                # the ConfigMap above, turned into a folder of files
         - name: conf
           configMap: { name: website1-nginx }
 ---
@@ -63,7 +65,7 @@ metadata:
 spec:
   type: ClusterIP
   selector:
-    app: website1
+    app: website1             # the 2 pods above
   ports:
-    - port: 80
-      targetPort: 80
+    - port: 80                # the Ingress (07) sends to website1:80…
+      targetPort: 80          # …which goes to nginx on port 80 in a pod

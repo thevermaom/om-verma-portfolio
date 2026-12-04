@@ -7,17 +7,24 @@ Student Records: a tiny website to practise database work (CRUD).
   D = Delete  -> DELETE   (Delete button)
 
 Database settings come from environment variables that Kubernetes fills in
-from the ConfigMap "db-config" and the Secret "db-secret" (see app.yaml).
+from the ConfigMap "db-config" and the Secret "db-secret"
+(manifests/01 + 02 on the laptop; on EKS the Secret is synced from AWS Secrets Manager).
+
+How a request flows:
+  browser → (ALB / Service web) → gunicorn (Dockerfile CMD) → Flask route below → SQL on PostgreSQL → HTML page
+Note: every request opens a NEW database connection (see db()). Simple, but under heavy load
+(autoscaling test) that means many connections + DNS lookups; a connection pool would be the next step.
 """
-import os
-import socket
+import os        # read environment variables
+import socket    # get this pod's name
 
-import psycopg
-from flask import Flask, redirect, render_template, request, url_for
+import psycopg   # PostgreSQL driver (version 3)
+from flask import Flask, redirect, render_template, request, url_for   # tiny web framework
 
-app = Flask(__name__)
+app = Flask(__name__)   # the web app; gunicorn starts it as "app:app" (file app.py, variable app)
 
-# 1) How to reach the database (values come from app.yaml)
+# 1) How to reach the database (values come from the ConfigMap + Secret, as env vars)
+#    os.environ['X'] = required (app stops if missing); .get('X', default) = optional
 DB_CONNINFO = (
     f"host={os.environ['DB_HOST']} "
     f"port={os.environ['DB_PORT']} "
@@ -31,10 +38,12 @@ POD_NAME = socket.gethostname()  # which pod answered (shown at the bottom of th
 
 def db():
     """Open a connection to PostgreSQL."""
+    # used as "with db() as conn:" → commits at the end of the block (or rolls back on error), then closes
     return psycopg.connect(DB_CONNINFO)
 
 
 # 2) Create the table the first time the app starts
+#    (called at the bottom of this file → runs once when gunicorn loads the app, thanks to --preload)
 def create_table():
     with db() as conn:
         conn.execute("SELECT pg_advisory_lock(1)")  # 3 pods start together: one at a time
@@ -62,6 +71,7 @@ def create_table():
 
 def read_form():
     """Read the form fields. Returns (values, error_message)."""
+    # used by both "add" and "edit": clean the input (strip spaces, lower-case email) and check it
     name = request.form.get("name", "").strip()
     email = request.form.get("email", "").strip().lower()
     course = request.form.get("course", "").strip()
@@ -74,9 +84,9 @@ def read_form():
 
 
 # ---------------- READ: list + search ----------------
-@app.get("/")
+@app.get("/")                      # GET / → this function; GET /?q=text → search
 def index():
-    search = request.args.get("q", "").strip()
+    search = request.args.get("q", "").strip()   # ?q=… from the search box (empty = show all)
     with db() as conn:
         if search:
             # ILIKE = case-insensitive match, %text% = "contains text"
@@ -93,6 +103,7 @@ def index():
         total, average = conn.execute(
             "SELECT COUNT(*), ROUND(AVG(marks), 1) FROM students"
         ).fetchone()
+    # fill templates/index.html with these values and send it to the browser
     return render_template(
         "index.html",
         students=students, search=search, total=total, average=average,
@@ -101,10 +112,11 @@ def index():
 
 
 # ---------------- CREATE ----------------
-@app.post("/add")
+@app.post("/add")                  # the "Add" form sends POST /add
 def add():
     values, error = read_form()
     if error:
+        # redirect = tell the browser to load "/?msg=…" (shows the message on the main page)
         return redirect(url_for("index", msg=error))
     try:
         with db() as conn:
@@ -113,13 +125,13 @@ def add():
                 "INSERT INTO students (name, email, course, marks) VALUES (%s, %s, %s, %s)",
                 values,
             )
-    except psycopg.errors.UniqueViolation:
+    except psycopg.errors.UniqueViolation:   # the UNIQUE rule on "email" refused a duplicate
         return redirect(url_for("index", msg="That email already exists."))
     return redirect(url_for("index", msg=f"Added {values[0]}."))
 
 
 # ---------------- UPDATE ----------------
-@app.get("/edit/<int:student_id>")
+@app.get("/edit/<int:student_id>")   # show the edit form, e.g. /edit/3 → student_id = 3
 def edit_page(student_id):
     with db() as conn:
         student = conn.execute(
@@ -131,7 +143,7 @@ def edit_page(student_id):
     return render_template("edit.html", s=student, error=request.args.get("error", ""))
 
 
-@app.post("/edit/<int:student_id>")
+@app.post("/edit/<int:student_id>")  # the edit form sends the new values here
 def edit(student_id):
     values, error = read_form()
     if error:
@@ -157,9 +169,11 @@ def delete(student_id):
 
 
 # ---------------- Health check for Kubernetes ----------------
+# readinessProbe (05-web-deployment.yaml) and the ALB health check call this every few seconds.
+# "ok" = this pod may receive traffic. (It does not check the database.)
 @app.get("/healthz")
 def healthz():
     return "ok"
 
 
-create_table()
+create_table()   # runs once when the app is loaded (see 2) above)

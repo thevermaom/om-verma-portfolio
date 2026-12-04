@@ -1,3 +1,16 @@
+# THE NETWORK ("demo-vpc"). The EKS cluster om-eks also runs inside it (kubernates/eks/cluster.yaml).
+#
+#   VPC 10.0.0.0/16  (my private network in AWS, Mumbai)
+#    ├─ demo-public-subnet    10.0.1.0/24  zone a  → route 0.0.0.0/0 → internet gateway (public)
+#    ├─ demo-public-subnet-b  10.0.3.0/24  zone b  → same public route table
+#    └─ demo-private-subnet   10.0.2.0/24  zone b  → no internet route (private)
+#
+# Picture: VPC = the building, subnets = rooms, internet gateway = the front door,
+#          route table = the sign in a room saying where traffic may go.
+# Create only the network (not the server/buckets):
+#   terraform apply -target="aws_route_table_association.public" -target="aws_route_table_association.public_b"
+
+# The VPC itself
 resource "aws_vpc" "main" {
   cidr_block           = var.vpc_cidr          # uses the variable from Step 4
   enable_dns_support   = true                  # lets the VPC use DNS
@@ -32,6 +45,7 @@ resource "aws_subnet" "private" {
 }
 
 
+# Internet gateway = the front door between the VPC and the internet
 resource "aws_internet_gateway" "igw" {
   vpc_id = aws_vpc.main.id # attach the door to our VPC
   tags   = { Name = "demo-igw" }
@@ -60,6 +74,7 @@ resource "aws_route_table" "private" {
   tags   = { Name = "demo-private-rt" }
 }
 
+# Hang the private sign in the private room
 resource "aws_route_table_association" "private" {
   subnet_id      = aws_subnet.private.id
   route_table_id = aws_route_table.private.id

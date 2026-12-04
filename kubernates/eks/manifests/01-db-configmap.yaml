@@ -1,13 +1,15 @@
 # Normal (non-secret) database settings.
 # Used by the database (04) and the website (05).
+# A ConfigMap = key/value settings kept OUTSIDE the image, so the same image works everywhere.
+# (The password is NOT here – it's in Secret db-secret, synced from AWS Secrets Manager by 12.)
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: db-config
   namespace: om
-data:
-  DB_HOST: "postgres.om.svc.cluster.local"   # = Service "postgres" (03)
-  DB_PORT: "5432"
-  DB_NAME: "portfolio_db"
-  DB_USER: "om_user"
-  DB_SSLMODE: "disable"
+data:                       # all values must be text (hence the quotes)
+  DB_HOST: "postgres.om.svc.cluster.local"   # = Service "postgres" (03): <service>.<namespace>.svc.cluster.local
+  DB_PORT: "5432"                            # PostgreSQL's standard port
+  DB_NAME: "portfolio_db"                    # database created on first start
+  DB_USER: "om_user"                         # database user created on first start
+  DB_SSLMODE: "disable"                      # no TLS between app and DB (both inside the cluster)

@@ -1,5 +1,7 @@
-# The "room" everything else lives in
-apiVersion: v1
-kind: Namespace
+# The "room" everything else lives in.
+# A Namespace groups related objects; every other file here says "namespace: om".
+# Apply all files in order:  kubectl apply -f manifests/        Delete all:  kubectl delete namespace om
+apiVersion: v1          # API group/version of this object type (core group, v1)
+kind: Namespace         # what kind of object this is
 metadata:
-  name: om
+  name: om              # its name – used as "-n om" in kubectl commands

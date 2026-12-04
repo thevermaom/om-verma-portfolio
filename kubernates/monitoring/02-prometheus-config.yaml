@@ -1,4 +1,7 @@
 # prometheus.yml: WHAT to collect and HOW OFTEN
+# "scrape" = Prometheus calls http://<target>/metrics and saves every number it finds.
+# Mounted into the Prometheus pod (03) as /etc/prometheus/prometheus.yml.
+# After changing: kubectl apply -f this file, then kubectl rollout restart deploy/prometheus -n monitoring
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -15,8 +18,8 @@ data:
     # Only the metrics our dashboard uses are sent, to stay inside the free plan.
     remote_write:
       - url: http://alloy-cloud.monitoring.svc:9999/api/v1/metrics/write
-        write_relabel_configs:
-          - source_labels: [__name__]
+        write_relabel_configs:              # filters applied BEFORE sending (rules run top to bottom)
+          - source_labels: [__name__]       # __name__ = the metric's name; keep only names matching the regex
             regex: "up|pg_.*|students_.*|kube_deployment_.*|kube_statefulset_.*|kube_pod_.*|container_cpu_usage_seconds_total|container_memory_working_set_bytes"
             action: keep
           - source_labels: [namespace]
@@ -41,10 +44,10 @@ data:
 
       # 4) CPU / memory of every container, from the kubelet on each node
       - job_name: cadvisor
-        scheme: https
-        tls_config:
+        scheme: https                 # the API server only speaks HTTPS
+        tls_config:                   # trust the cluster's own certificate (Kubernetes puts it in every pod)
           ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
-        authorization:
+        authorization:                # log in with the ServiceAccount token (permissions from 01)
           credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
         kubernetes_sd_configs:
           - role: node                # find all nodes automatically

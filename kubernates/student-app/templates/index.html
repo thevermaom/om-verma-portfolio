@@ -1,4 +1,12 @@
 <!doctype html>
+{#
+  Main page of Student Records (shown by index() in app.py for GET /).
+  This is a Jinja template: Flask fills in the parts in {{ }} and runs the {% %} logic before sending HTML.
+    {{ x }}          = print a value (automatically escaped, so user input can't inject HTML)
+    {% if %} / {% for %} = conditions and loops
+  Values come from render_template(...) in app.py: students, search, total, average, message, pod.
+  (Jinja comments like this one are NOT sent to the browser.)
+#}
 <html lang="en">
 <head>
   <meta charset="utf-8" />
@@ -11,6 +19,7 @@
     <h1>Student Records</h1>
     <p class="sub">A tiny website that stores data in PostgreSQL, running on Kubernetes.</p>
 
+    {# message = "?msg=..." after add / edit / delete, e.g. "Added Priya." #}
     {% if message %}<p class="msg">{{ message }}</p>{% endif %}
 
     <!-- Totals: SELECT COUNT(*), AVG(marks) -->
@@ -43,6 +52,7 @@
           <tr><th>ID</th><th>Name</th><th>Email</th><th>Course</th><th>Marks</th><th></th></tr>
         </thead>
         <tbody>
+          {# one table row per database row; each row is (id, name, email, course, marks) #}
           {% for id, name, email, course, marks in students %}
           <tr>
             <td>{{ id }}</td>
@@ -59,13 +69,14 @@
               </form>
             </td>
           </tr>
-          {% else %}
+          {% else %}  {# runs when the list is empty #}
           <tr><td colspan="6" class="empty">No students found.</td></tr>
           {% endfor %}
         </tbody>
       </table>
     </div>
 
+    {# which pod answered – refresh to see the load balancer pick different pods #}
     <p class="pod">Served by pod: <code>{{ pod }}</code></p>
   </main>
 </body>

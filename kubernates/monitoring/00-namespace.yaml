@@ -1,4 +1,6 @@
 # A separate "room" for the monitoring tools
+# (Prometheus, Grafana, Loki, Alloy, kube-state-metrics) – kept apart from the app in namespace "om".
+# Apply everything: kubectl apply -f monitoring/
 apiVersion: v1
 kind: Namespace
 metadata:
