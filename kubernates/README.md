@@ -433,6 +433,15 @@ https://claude.ai/artifact/V17tQFSuVDwiejYoAqmXHV
 https://claude.ai/artifact/VgXnXCx8tmLefQQEDGRLs2
 
 
+# How the Helm setup ships the Student app
+
+https://claude.ai/artifact/GeL483ZEnb7ieCRwSg5Mjz
+
+
+# Dev and prod with helm 
+
+https://claude.ai/artifact/1aJxBVm5Gy18HSEpEuxmoE
+
 
 
 
