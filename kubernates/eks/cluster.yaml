@@ -54,7 +54,10 @@ managedNodeGroups:                # the worker nodes = real EC2 servers (like le
     instanceType: t3.medium       # 2 vCPU, 4 GB RAM each
     desiredCapacity: 2            # start with 2 nodes
     minSize: 1
-    maxSize: 3
+    maxSize: 4                    # was 3. Raised 7 Dec 2026: dev + prod (Helm) filled all 3 × 17 pod slots
+                                  # (t3.medium = max 17 pods per node), so a rolling update had no room.
+                                  # Changed live with: aws eks update-nodegroup-config --cluster-name om-eks
+                                  #   --nodegroup-name workers --scaling-config minSize=1,maxSize=4,desiredSize=3
     volumeSize: 20                # 20 GB disk for each node's OS + images
     labels: { role: worker }
     tags:
