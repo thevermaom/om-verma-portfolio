@@ -1,0 +1,101 @@
+# =====================================================================================================
+# 06-mtls-and-client.yaml – SECURITY (mTLS) + a TEST POD inside the mesh
+# =====================================================================================================
+#
+# What is in this file (2 Kubernetes objects, separated by "---"):
+#   1) PeerAuthentication "default" → turns on STRICT mTLS for the whole namespace istio-demo
+#   2) Deployment "client"          → a small curl pod INSIDE the mesh, used to test pod → pod calls
+#
+# What is mTLS?  (mutual TLS)
+#   Normal TLS (https):  only the SERVER shows a certificate ("I really am google.com").
+#   mutual TLS:          BOTH sides show a certificate ("I am pod shop-v2" + "I am pod client").
+#   → traffic between pods is ENCRYPTED, and each side KNOWS who is calling.
+#
+# Who does the work? NOT your app. The Envoy sidecars (istio-proxy) do it:
+#
+#   client pod                                               shop pod
+#   [ curl ] → [ Envoy ] ══════ encrypted mTLS ══════▶ [ Envoy ] → [ nginx ]
+#     plain http        certificates come from istiod            plain http
+#
+#   nginx and curl still speak plain http – they never notice the encryption.
+#   istiod (the control plane) gives every Envoy its certificate and renews it automatically.
+#
+# Apply:  kubectl apply -f istio/06-mtls-and-client.yaml
+# Check:  kubectl get peerauthentication -n istio-demo
+#         kubectl get pods -n istio-demo -l app=client          → READY 2/2 (curl + istio-proxy)
+
+
+# =====================================================================================================
+# PART 1 – STRICT mTLS for the namespace istio-demo
+# =====================================================================================================
+# The 3 possible modes:
+#   PERMISSIVE (Istio's default) → accept encrypted mTLS AND plain text (good while moving apps into the mesh)
+#   STRICT                       → accept ONLY mTLS. Plain-text callers are rejected.
+#   DISABLE                      → no mTLS at all
+#
+# Result of STRICT (tested):
+#   pod WITH sidecar    (e.g. client, the ingress gateway)  → http://shop.istio-demo/  works
+#   pod WITHOUT sidecar (e.g. the student app in ns "om")   → connection reset (curl exit 56)
+#
+# Outside users still get in, because they come through the INGRESS GATEWAY, and the gateway is an
+# Envoy inside the mesh too: it talks mTLS to the pods.
+#   browser ──plain http──▶ NLB ──▶ gateway Envoy ══mTLS══▶ shop pod sidecar
+
+apiVersion: security.istio.io/v1   # API group for Istio SECURITY objects (routing objects use networking.istio.io)
+kind: PeerAuthentication           # "how must OTHER pods (peers) prove who they are when they call me?"
+metadata:
+  name: default                    # the name "default" = applies to EVERY pod in the namespace
+                                   # (a different name + a "selector" would apply it to some pods only)
+  namespace: istio-demo            # the namespace it protects. In namespace istio-system it would cover the WHOLE mesh.
+spec:
+  mtls:                            # the mTLS setting
+    mode: STRICT                   # ONLY encrypted mTLS traffic is allowed in. Plain text → rejected.
+---
+# =====================================================================================================
+# PART 2 – the "client" test pod (a pod INSIDE the mesh)
+# =====================================================================================================
+# Why do we need it?
+#   The VirtualService (04-vs-canary.yaml) has  gateways: [shop-gw, mesh].
+#   "mesh" means the 90/10 rule also works for pod → pod calls inside the cluster.
+#   To test that, we need a pod that calls http://shop from INSIDE the mesh → this pod.
+#
+# Because it runs in namespace istio-demo (label istio-injection: enabled), it gets an Envoy sidecar
+# automatically. That Envoy:
+#   - applies the VirtualService (picks v1 or v2 by weight)       → test result: 90 / 10 out of 100
+#   - does the mTLS handshake, so STRICT mode lets it through
+#
+# How to use it:
+#   kubectl exec -n istio-demo deploy/client -c curl -- curl -s http://shop/
+#     exec          = run a command inside a running pod
+#     deploy/client = pick a pod of the Deployment "client"
+#     -c curl       = in the container named "curl" (not the istio-proxy sidecar)
+#     --            = everything after this is the command to run
+#     curl -s http://shop/ = call the Service "shop" (-s = silent, no progress bar)
+
+apiVersion: apps/v1                # API group for Deployments
+kind: Deployment                   # "keep N copies of this pod running"
+metadata:
+  name: client                     # the Deployment name (used in: deploy/client)
+  namespace: istio-demo            # in the mesh namespace → gets a sidecar
+spec:
+  replicas: 1                      # one test pod is enough
+  selector:
+    matchLabels:
+      app: client                  # this Deployment owns pods with label app: client
+  template:                        # the blueprint for the pod
+    metadata:
+      labels:
+        app: client                # must match the selector above
+    spec:
+      containers:
+        - name: curl                       # container name (used in: -c curl)
+          image: curlimages/curl:8.11.1    # tiny official image that only has the curl tool
+          # The image would normally run curl once and exit → the pod would restart forever.
+          # "sleep infinity" keeps the container alive and doing nothing, so we can kubectl exec into it.
+          command: ["sleep", "infinity"]
+          resources:
+            requests:
+              cpu: 5m                      # reserve 5 milli-CPU (0.5% of one core) – it is idle almost always
+              memory: 8Mi                  # reserve 8 MiB of memory on the node
+            limits:
+              memory: 32Mi                 # hard cap: above 32 MiB the container is killed (OOMKilled) and restarted

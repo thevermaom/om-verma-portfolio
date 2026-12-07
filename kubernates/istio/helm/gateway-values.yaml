@@ -1,0 +1,57 @@
+# =====================================================================================================
+# helm/gateway-values.yaml – settings for the ISTIO INGRESS GATEWAY (the front-door Envoy) + its AWS NLB
+# =====================================================================================================
+#
+# The ingress gateway = a standalone Envoy proxy (no app inside) that receives ALL traffic from outside
+# and applies the Gateway (02) + VirtualService (04, 05) rules. It sits behind an AWS NLB:
+#
+#   browser → Cloudflare DNS → AWS NLB om-eks-istio-gw → gateway pod (namespace istio-ingress) → app pods
+#
+# Install (the release NAME matters!):
+#   helm upgrade --install istio-ingressgateway istio/gateway -n istio-ingress --create-namespace --version 1.30.9 -f istio/helm/gateway-values.yaml --wait
+#   release name "istio-ingressgateway" → pods get the label  istio: ingressgateway
+#   → the Gateway object (02-gateway.yaml) finds the pods with  selector: istio: ingressgateway
+#
+# Who builds the NLB? The AWS Load Balancer Controller (already installed in the cluster). It sees a
+# Service of type LoadBalancer with the annotations below and creates the NLB in AWS.
+#
+# ⚠️ The NLB costs ~$0.6/day while it exists. Remove: helm uninstall istio-ingressgateway -n istio-ingress
+#
+# Check:  kubectl get svc -n istio-ingress          → EXTERNAL-IP = om-eks-istio-gw-….elb.ap-south-1.amazonaws.com
+
+autoscaling:
+  enabled: false                   # no HPA for the gateway (it would add more gateway pods under load)
+replicaCount: 1                    # just 1 gateway pod (fine for a demo; production: 2+ in different zones)
+
+resources:
+  requests:                        # reserved on the node for the gateway pod:
+    cpu: 50m                       # 5% of one core
+    memory: 64Mi                   # 64 MiB
+  limits:
+    memory: 256Mi                  # hard cap: above this it is killed (OOMKilled) and restarted
+
+service:                           # the Kubernetes Service in front of the gateway pod
+  type: LoadBalancer               # "give me a load balancer from the cloud" → the AWS LB Controller builds an NLB
+  annotations:                     # extra settings read by the AWS Load Balancer Controller:
+    # use the AWS Load Balancer Controller (not the old load balancer code built into Kubernetes)
+    service.beta.kubernetes.io/aws-load-balancer-type: external
+    # NLB sends traffic straight to the gateway POD IP (not to a node port first) – faster, simpler
+    service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: ip
+    # public NLB on the internet (put in the public subnets, tagged kubernetes.io/role/elb=1)
+    service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing
+    # the NLB's name in the AWS console
+    service.beta.kubernetes.io/aws-load-balancer-name: om-eks-istio-gw
+    # AWS tag on the NLB – to find it and see its cost in the bill
+    service.beta.kubernetes.io/aws-load-balancer-additional-resource-tags: project=om-eks-learning
+    # The NLB has one address per zone (a + b), but there is only 1 gateway pod (in zone a).
+    # Without cross-zone, the zone-b address has no target → some requests time out.
+    # With cross-zone ON, each NLB address can send to targets in ANY zone → both addresses work.
+    service.beta.kubernetes.io/aws-load-balancer-attributes: load_balancing.cross_zone.enabled=true
+    # NLB HEALTH CHECK = is the gateway pod alive? Ask Envoy's own "ready" page:
+    service.beta.kubernetes.io/aws-load-balancer-healthcheck-port: "15021"            # Envoy's status port
+    service.beta.kubernetes.io/aws-load-balancer-healthcheck-protocol: HTTP           # check with an HTTP GET
+    service.beta.kubernetes.io/aws-load-balancer-healthcheck-path: /healthz/ready     # 200 = ready for traffic
+  # WHO may connect to the NLB: only MY public IP (/32 = exactly one IP address).
+  # Like inbound-cidrs on the ALB. If my IP changes → check checkip.amazonaws.com, update it here, helm upgrade.
+  loadBalancerSourceRanges:
+    - 223.233.75.24/32

@@ -1,0 +1,27 @@
+# =====================================================================================================
+# 00-namespace.yaml – the NAMESPACE (a folder inside the cluster) for the whole Istio demo
+# =====================================================================================================
+#
+# Files are numbered 00, 01, 02 ... so "kubectl apply -f istio/" creates them in this order:
+#   the namespace must exist FIRST, before anything is created inside it.
+#
+# The important part is the LABEL  istio-injection: enabled
+#   Istio has a "webhook" (a hook that Kubernetes calls every time a pod is created).
+#   When a new pod is created in a namespace with this label, the webhook ADDS 2 containers to it:
+#     istio-init   → sets iptables rules so ALL traffic in/out of the pod goes through Envoy
+#     istio-proxy  → the Envoy sidecar itself (routing, mTLS, access logs)
+#   → that is why every pod here shows READY 2/2  (your app + istio-proxy).
+#
+# Pods that ALREADY exist are not changed (the webhook only runs when a pod is created):
+#   restart them →  kubectl rollout restart deploy -n istio-demo
+#
+# The student app (namespace "om") does NOT have this label → it is NOT in the mesh.
+#
+# Check:  kubectl get namespace istio-demo --show-labels
+
+apiVersion: v1                     # core Kubernetes API (Namespaces are a basic built-in object)
+kind: Namespace                    # the type of object: a namespace
+metadata:
+  name: istio-demo                 # the namespace name – every other file in istio/ puts its objects here
+  labels:                          # key/value tags on the namespace
+    istio-injection: enabled       # "Istio: add an Envoy sidecar to every NEW pod in this namespace"

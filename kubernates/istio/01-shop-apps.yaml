@@ -1,0 +1,217 @@
+# =====================================================================================================
+# 01-shop-apps.yaml – THE DEMO APPS (the websites Istio will route traffic to)
+# =====================================================================================================
+#
+# What is in this file (8 Kubernetes objects, separated by "---"):
+#   2 ConfigMaps   → the two web pages: page-v1 (BLUE "VERSION 1") and page-v2 (GREEN "VERSION 2")
+#   4 Deployments  → the pods that serve those pages (nginx web server)
+#   2 Services     → one stable name per app ("shop" and "bg") that points at the pods
+#
+# Two demos live here:
+#
+#   CANARY (slowly move users to the new version)
+#     shop-v1  (2 pods, label version: v1)  ─┐
+#                                            ├─→ Service "shop"   (Istio sends 90% → v1, 10% → v2)
+#     shop-v2  (1 pod,  label version: v2)  ─┘
+#
+#   BLUE-GREEN (two full copies, switch ALL users at once)
+#     bg-blue  (2 pods, label color: blue)  ─┐
+#                                            ├─→ Service "bg"     (Istio sends 100% → blue OR 100% → green)
+#     bg-green (2 pods, label color: green) ─┘
+#
+# BIG DIFFERENCE to the ALB demo (eks/manifests/10-rollout-demo.yaml): only ONE Service per app.
+#   ALB demo:  Service shop-v1 + Service shop-v2   (the ALB needs one target group per version)
+#   Istio:     Service shop selects v1 AND v2 pods. Istio itself picks the version:
+#                03-destinationrules.yaml → names the groups ("subsets") using the pod labels
+#                04-vs-canary.yaml        → says what % goes to each group
+#
+# How the pieces connect (follow the LABELS – that is how Kubernetes and Istio find pods):
+#   Deployment shop-v1 makes pods with labels  app: shop, version: v1
+#   Service shop       selects every pod with  app: shop                → v1 AND v2 pods
+#   DestinationRule    subset v1 = pods with   version: v1              → only shop-v1 pods
+#
+# Every pod here gets an Envoy sidecar automatically (namespace label in 00-namespace.yaml),
+# so "kubectl get pods -n istio-demo" shows READY 2/2  (nginx + istio-proxy).
+#
+# Apply:  kubectl apply -f istio/01-shop-apps.yaml
+# Check:  kubectl get pods,svc -n istio-demo --show-labels
+
+
+# =====================================================================================================
+# PART 1 – THE TWO WEB PAGES (ConfigMaps)
+# =====================================================================================================
+# A ConfigMap = a small file stored in Kubernetes. Here each one holds an nginx config file
+# (default.conf). The Deployments below mount it into the folder /etc/nginx/conf.d, where nginx
+# reads its config. So no custom Docker image is needed: plain nginx + this file = our page.
+#
+# The nginx config says: "listen on port 80, and for ANY path (/) return this HTML with status 200".
+#   add_header X-App-Version v1   → an extra response header, handy to see the version with curl -I
+#   $hostname                     → nginx fills in the pod name, so you can see WHICH pod answered
+#   <title>Shop v1</title>        → the tests counted versions by this title
+
+# ---------- page v1 = BLUE = the old / stable version ----------
+apiVersion: v1                     # core Kubernetes API (ConfigMaps are a basic built-in object)
+kind: ConfigMap                    # the type of object: a ConfigMap (stores text/files)
+metadata:
+  name: page-v1                    # name – the Deployments use it in  volumes: configMap: name: page-v1
+  namespace: istio-demo            # the namespace from 00-namespace.yaml
+data:                              # the content: one key per file  (key = file name, value = file text)
+  default.conf: |                  # "|" = the lines below are one multi-line text file, kept as-is
+    server {
+      listen 80;
+      location / {
+        default_type text/html;
+        add_header X-App-Version v1;
+        return 200 '<!doctype html><html><head><title>Shop v1</title></head><body style="font-family:sans-serif;background:#1d4ed8;color:#fff;padding:48px"><h1 style="font-size:64px;margin:0">VERSION 1</h1><p style="font-size:24px">blue · stable · routed by Istio</p><p>pod: <b>$hostname</b></p></body></html>';
+      }
+    }
+---
+# ---------- page v2 = GREEN = the new version ----------
+# Same as page-v1, only the colour (#15803d green), the text and the header value are different.
+apiVersion: v1                     # core Kubernetes API
+kind: ConfigMap                    # stores text/files
+metadata:
+  name: page-v2                    # used by shop-v2 and bg-green
+  namespace: istio-demo
+data:
+  default.conf: |                  # file "default.conf" → mounted at /etc/nginx/conf.d/default.conf
+    server {
+      listen 80;
+      location / {
+        default_type text/html;
+        add_header X-App-Version v2;
+        return 200 '<!doctype html><html><head><title>Shop v2</title></head><body style="font-family:sans-serif;background:#15803d;color:#fff;padding:48px"><h1 style="font-size:64px;margin:0">VERSION 2</h1><p style="font-size:24px">green · new · routed by Istio</p><p>pod: <b>$hostname</b></p></body></html>';
+      }
+    }
+---
+# =====================================================================================================
+# PART 2 – CANARY: shop-v1 (old) + shop-v2 (new) behind ONE Service "shop"
+# =====================================================================================================
+# A Deployment = "keep N copies (replicas) of this pod running". If a pod dies, it makes a new one.
+
+# ---------- shop-v1: the STABLE version (most users) ----------
+apiVersion: apps/v1                                      # API group for Deployments
+kind: Deployment                                         # "keep N copies of this pod running"
+metadata: { name: shop-v1, namespace: istio-demo }       # Deployment name + its namespace
+spec:
+  replicas: 2                                            # 2 pods of v1
+  selector: { matchLabels: { app: shop, version: v1 } }  # which pods belong to THIS Deployment (must match the template labels)
+  template:                                              # the blueprint for every pod it creates
+    metadata:
+      labels:
+        app: shop                                        # → found by the Service "shop" (selects app: shop)
+        version: v1                                      # → found by the DestinationRule subset "v1" (03-destinationrules.yaml)
+    spec:
+      containers:
+        - name: nginx
+          image: nginx:1.27-alpine                       # small official nginx image (alpine = tiny Linux)
+          ports: [ { containerPort: 80 } ]               # nginx listens on 80 (see the ConfigMap)
+          volumeMounts: [ { name: page, mountPath: /etc/nginx/conf.d } ]   # put the ConfigMap file where nginx looks
+          # readinessProbe: Kubernetes calls GET / every 5 s. Only when it answers 200 is the pod
+          # "Ready" and gets traffic. Stops users from hitting a pod that is still starting.
+          readinessProbe: { httpGet: { path: /, port: 80 }, periodSeconds: 5 }
+          # requests = what the scheduler reserves on a node (small, so it fits on t3.medium)
+          # limits   = hard cap; above 64Mi memory the container is killed (OOMKilled) and restarted
+          resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 64Mi } }
+      volumes: [ { name: page, configMap: { name: page-v1 } } ]   # the "page" volume = ConfigMap page-v1 (BLUE page)
+---
+# ---------- shop-v2: the CANARY (new version, a few users first) ----------
+# Same as shop-v1, except: 1 replica, label version: v2, and the GREEN page (page-v2).
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: shop-v2, namespace: istio-demo }
+spec:
+  # Only 1 pod. With Istio the % does NOT depend on the pod count: the VirtualService weight decides.
+  # (Without Istio, a plain Service spreads by pods: 2 v1 + 1 v2 would be ~67% / 33%.)
+  replicas: 1
+  selector: { matchLabels: { app: shop, version: v2 } }
+  template:
+    metadata:
+      labels:
+        app: shop                                        # same app → same Service "shop"
+        version: v2                                      # different version → DestinationRule subset "v2"
+    spec:
+      containers:
+        - name: nginx
+          image: nginx:1.27-alpine
+          ports: [ { containerPort: 80 } ]
+          volumeMounts: [ { name: page, mountPath: /etc/nginx/conf.d } ]
+          readinessProbe: { httpGet: { path: /, port: 80 }, periodSeconds: 5 }
+          resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 64Mi } }
+      volumes: [ { name: page, configMap: { name: page-v2 } } ]   # GREEN page
+---
+# ---------- Service "shop": ONE name for BOTH versions ----------
+# A Service = a stable name + IP in front of changing pods. Other pods call  http://shop
+# (inside the namespace) or  http://shop.istio-demo  (from another namespace).
+# It selects ALL pods with app: shop → v1 and v2. Istio's Envoy then picks v1 or v2 by weight.
+apiVersion: v1                                           # core Kubernetes API
+kind: Service                                            # a stable name + IP in front of pods
+metadata: { name: shop, namespace: istio-demo }          # DNS name inside the cluster: shop.istio-demo
+spec:
+  selector: { app: shop }                                # v1 AND v2 pods (no "version" here on purpose!)
+  # The port NAME "http" matters: it tells Istio "this is HTTP", so it can read headers and
+  # apply the HTTP rules (header match, % split). Without it Istio may treat it as plain TCP.
+  ports: [ { name: http, port: 80, targetPort: 80 } ]    # port = Service port, targetPort = container port
+---
+# =====================================================================================================
+# PART 3 – BLUE-GREEN: two FULL copies behind ONE Service "bg"
+# =====================================================================================================
+# Canary vs blue-green:
+#   canary     = small new copy, users move over step by step (90/10 → 50/50 → 0/100)
+#   blue-green = new copy the SAME size as the old one, all users switch at once (100/0 → 0/100)
+#                and the old copy keeps running, so rollback is instant.
+# Here the label is "color" (blue/green) instead of "version" – the DestinationRule "bg" uses it.
+
+# ---------- bg-blue: the LIVE copy ----------
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: bg-blue, namespace: istio-demo }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: bg, color: blue } }
+  template:
+    metadata:
+      labels:
+        app: bg                                          # → Service "bg"
+        color: blue                                      # → DestinationRule subset "blue"
+    spec:
+      containers:
+        - name: nginx
+          image: nginx:1.27-alpine
+          ports: [ { containerPort: 80 } ]
+          volumeMounts: [ { name: page, mountPath: /etc/nginx/conf.d } ]
+          readinessProbe: { httpGet: { path: /, port: 80 }, periodSeconds: 5 }
+          resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 64Mi } }
+      volumes: [ { name: page, configMap: { name: page-v1 } } ]     # blue = reuses the v1 (BLUE) page
+---
+# ---------- bg-green: the IDLE copy (the next release) ----------
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: bg-green, namespace: istio-demo }
+spec:
+  replicas: 2                                            # same size as blue: ready to take ALL traffic at the switch
+  selector: { matchLabels: { app: bg, color: green } }
+  template:
+    metadata:
+      labels:
+        app: bg                                          # → Service "bg"
+        color: green                                     # → DestinationRule subset "green"
+    spec:
+      containers:
+        - name: nginx
+          image: nginx:1.27-alpine
+          ports: [ { containerPort: 80 } ]
+          volumeMounts: [ { name: page, mountPath: /etc/nginx/conf.d } ]
+          readinessProbe: { httpGet: { path: /, port: 80 }, periodSeconds: 5 }
+          resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 64Mi } }
+      volumes: [ { name: page, configMap: { name: page-v2 } } ]     # green = reuses the v2 (GREEN) page
+---
+# ---------- Service "bg": ONE name for BOTH colours ----------
+# Same idea as Service "shop": selects blue AND green pods; the VirtualService (05-vs-bluegreen.yaml)
+# decides which colour gets the users.
+apiVersion: v1                                           # core Kubernetes API
+kind: Service                                            # a stable name + IP in front of pods
+metadata: { name: bg, namespace: istio-demo }            # DNS name inside the cluster: bg.istio-demo
+spec:
+  selector: { app: bg }                                  # blue AND green pods (no "color" here on purpose!)
+  ports: [ { name: http, port: 80, targetPort: 80 } ]    # name "http" → Istio applies HTTP rules

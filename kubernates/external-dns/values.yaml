@@ -3,6 +3,7 @@
 #
 # What it does: every minute it reads all Ingresses, and for each "host:" ending in omverma.trade it makes sure
 # Cloudflare has a CNAME  <host> → <ALB address>. Host removed from the Ingress → record deleted.
+# Same for Istio Gateways: hosts → CNAME to the address of the ingress gateway's Service (the Istio NLB).
 
 provider:
   name: cloudflare
@@ -18,6 +19,7 @@ env:
 
 sources:
   - ingress                 # read hosts from Ingress objects (07-ingress.yaml)
+  - istio-gateway           # read hosts from Istio Gateway objects (istio/02-gateway.yaml) → CNAME to the Istio NLB
 
 domainFilters:
   - omverma.trade           # never touch any other domain

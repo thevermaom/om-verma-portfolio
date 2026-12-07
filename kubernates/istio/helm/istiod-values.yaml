@@ -1,0 +1,47 @@
+# =====================================================================================================
+# helm/istiod-values.yaml – settings for ISTIOD (Istio's control plane = the "manager")
+# =====================================================================================================
+#
+# Why is this in a sub-folder "helm/"?
+#   This is NOT a Kubernetes object, it is a Helm VALUES file (settings for a Helm chart).
+#   "kubectl apply -f istio/" would complain about it. kubectl apply does not read sub-folders,
+#   so keeping Helm files in istio/helm/ keeps them out of the way.
+#
+# What istiod does:
+#   - reads Gateway / VirtualService / DestinationRule / PeerAuthentication + Services + pods
+#   - turns them into Envoy settings and pushes them (the "xDS" API) to every Envoy proxy
+#   - gives every Envoy an mTLS certificate and renews it
+#   - runs the sidecar-injection webhook (adds istio-proxy to new pods in labelled namespaces)
+#
+# Install (2 charts, in this order):
+#   helm upgrade --install istio-base istio/base -n istio-system --create-namespace --version 1.30.9
+#       → installs Istio's CRDs (teaches Kubernetes the new object kinds: Gateway, VirtualService ...)
+#   helm upgrade --install istiod istio/istiod -n istio-system --version 1.30.9 -f istio/helm/istiod-values.yaml --wait
+#       → installs istiod with the settings below (-f = use this values file, --wait = wait until ready)
+#
+# Why change the defaults? They are made for big clusters:
+#   istiod asks for 500m CPU + 2 GiB, and EVERY sidecar asks for 100m CPU + 128 MiB.
+#   Our t3.medium nodes (2 CPU, 4 GiB) are small, so everything is turned down here.
+#
+# Check:  kubectl get pods -n istio-system          → istiod-…  1/1 Running
+
+pilot:                             # "pilot" = the old name of istiod; this block sets the istiod pod
+  autoscaleEnabled: false          # no HPA for istiod (would add more istiod pods under load)
+  replicaCount: 1                  # just 1 istiod pod – enough for a learning cluster
+  resources:
+    requests:                      # what the scheduler reserves on a node for istiod:
+      cpu: 50m                     # 50 milli-CPU = 5% of one core (default was 500m)
+      memory: 256Mi                # 256 MiB (default was 2 GiB)
+
+global:                            # settings shared by all Istio parts
+  proxy:                           # the Envoy SIDECAR added to every pod in an injected namespace
+    resources:
+      requests:                    # reserved for EACH sidecar (so this adds up: 1 per pod!)
+        cpu: 10m                   # 1% of one core (default was 100m)
+        memory: 40Mi               # 40 MiB (default was 128Mi)
+      limits:
+        memory: 256Mi              # hard cap: above this the sidecar is killed (OOMKilled) and restarted
+
+meshConfig:                        # settings for the whole mesh
+  accessLogFile: /dev/stdout       # every Envoy prints ONE line per request to its log
+                                   # → see it with:  kubectl logs deploy/shop-v2 -c istio-proxy

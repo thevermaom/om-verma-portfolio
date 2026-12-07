@@ -1,0 +1,57 @@
+# =====================================================================================================
+# 04-vs-canary.yaml – CANARY with a VIRTUALSERVICE (the routing rules)
+# =====================================================================================================
+#
+# A VirtualService answers: "WHERE does a request go, in WHAT %, based on WHICH header?"
+#
+#   istio-canary.omverma.trade ─→ gateway Envoy ─┬─ header x-canary: true → v2 always   (testers)
+#   (and http://shop inside the mesh)            └─ everyone else: 90% v1 · 10% v2       (dice roll per request)
+#
+# Canary steps: change the two "weight" numbers and run
+#   kubectl apply -f istio/04-vs-canary.yaml        → live in ~0.1 s, no pod restart
+#
+#   start          90 / 10     a few users try the new version
+#   looks healthy  50 / 50
+#   promote         0 / 100    everybody on v2
+#   rollback      100 / 0      any time, if v2 has problems
+#
+# How it reaches the Envoys: istiod reads this YAML and pushes it (xDS) to the gateway Envoy and to
+# every sidecar. The Envoy then rolls the dice for EACH request.
+#
+# Test:   curl -s http://istio-canary.omverma.trade/ | findstr title
+#         curl -s -H "x-canary: true" http://istio-canary.omverma.trade/ | findstr title    → always v2
+
+apiVersion: networking.istio.io/v1 # Istio routing API
+kind: VirtualService               # the type of object: routing rules
+metadata:
+  name: shop                       # name of the rules (the gateway's route table shows "shop.istio-demo")
+  namespace: istio-demo
+spec:
+  hosts:                           # for requests to WHICH host names do these rules apply?
+    - istio-canary.omverma.trade   # the name used from OUTSIDE (must also be in the Gateway's hosts, 02)
+    - shop                         # the name used INSIDE the cluster (a pod calling http://shop)
+  gateways:                        # WHERE do the rules apply?
+    - shop-gw                      # at the front door: traffic coming in through Gateway shop-gw (02-gateway.yaml)
+    - mesh                         # inside: pod → pod traffic, in every sidecar (the ALB can't do this part)
+  http:                            # list of HTTP rules – checked TOP to BOTTOM, the FIRST one that matches wins
+    # ---- rule 1 (checked first): testers send a header → always v2 ----
+    - name: testers                # just a label (shows up in Envoy config / logs)
+      match:                       # this rule is used ONLY if the request matches:
+        - headers:                 # look at the request headers
+            x-canary:              # the header named "x-canary"
+              exact: "true"        # must be exactly the text "true" (quotes = a string, not a YAML boolean)
+      route:                       # where matching requests go:
+        - destination:
+            host: shop             # the Service "shop"
+            subset: v2             # only its group v2 (defined in 03-destinationrules.yaml)
+    # ---- rule 2: everybody else (no "match" = matches every request) → split by weight ----
+    - name: canary-split
+      route:                       # two destinations, each with a weight (% of requests)
+        - destination:
+            host: shop
+            subset: v1             # the stable version
+          weight: 90               # 90% of requests
+        - destination:
+            host: shop
+            subset: v2             # the new version (canary)
+          weight: 10               # 10% of requests  – the two weights must add up to 100

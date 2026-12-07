@@ -1,0 +1,53 @@
+# =====================================================================================================
+# 03-destinationrules.yaml – DESTINATIONRULES = "what GROUPS (subsets) does a Service have?"
+# =====================================================================================================
+#
+# A Service (from 01-shop-apps.yaml) points at ALL its pods. Istio needs to tell the versions apart.
+# A DestinationRule cuts the Service into named groups called SUBSETS, using the POD LABELS:
+#
+#   Service shop ─┬─ subset v1    = pods with label version: v1   (Deployment shop-v1, 2 pods)
+#                 └─ subset v2    = pods with label version: v2   (Deployment shop-v2, 1 pod)
+#
+#   Service bg   ─┬─ subset blue  = pods with label color: blue   (Deployment bg-blue, 2 pods)
+#                 └─ subset green = pods with label color: green  (Deployment bg-green, 2 pods)
+#
+# The VirtualService (04, 05) then uses those names:  "send 90% to subset v1, 10% to subset v2".
+#
+#   DestinationRule = WHAT groups exist          VirtualService = HOW MUCH traffic goes to each group
+#
+# (A DestinationRule can also hold connection settings: load-balancing type, timeouts,
+#  circuit breaking ... – not used in this demo.)
+#
+# Check:  kubectl get destinationrule -n istio-demo
+
+# ---------- DestinationRule for the CANARY app "shop" ----------
+apiVersion: networking.istio.io/v1 # Istio routing API
+kind: DestinationRule              # the type of object
+metadata:
+  name: shop                       # name of this rule (same as the Service, easy to find)
+  namespace: istio-demo            # same namespace as the Service
+spec:
+  host: shop                       # WHICH Service this rule is about → the Kubernetes Service "shop"
+  subsets:                         # the list of groups:
+    - name: v1                     # group name "v1" (used in the VirtualService:  subset: v1)
+      labels:
+        version: v1                # = the pods of Service shop that have the label version: v1
+    - name: v2                     # group name "v2"
+      labels:
+        version: v2                # = the pods of Service shop that have the label version: v2
+---
+# ---------- DestinationRule for the BLUE-GREEN app "bg" ----------
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: bg                         # name of this rule
+  namespace: istio-demo
+spec:
+  host: bg                         # the Kubernetes Service "bg"
+  subsets:
+    - name: blue                   # group "blue" (used in 05-vs-bluegreen.yaml:  subset: blue)
+      labels:
+        color: blue                # = pods with label color: blue
+    - name: green                  # group "green"
+      labels:
+        color: green               # = pods with label color: green

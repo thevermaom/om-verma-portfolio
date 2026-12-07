@@ -84,6 +84,8 @@ In the browser: open https://canary.omverma.trade and refresh – mostly blue, s
 - Here the weights are changed **by hand**. Tools automate the steps and check metrics between them:
   **Argo Rollouts** or **Flagger** (canary with ALB or Istio, automatic promote/rollback on error rate),
   or **Istio** `VirtualService` weights (also splits traffic *between* services inside the cluster).
+  The same demo done with Istio, with measured results: [`../istio/README.md`](../istio/README.md)
+  (switch live in ~0.1 s instead of ~15 s).
 - For the Student app: deploy v2 as a second Deployment + Service (e.g. `web-v2`), add an `actions.` annotation
   for `student-app.omverma.trade`, and let the pipeline change the weights step by step.
 - Blue-green with a database: both colours share the same DB, so schema changes must work for v1 **and** v2.

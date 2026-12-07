@@ -17,6 +17,7 @@ Cluster = 3 Docker containers: learn-control-plane (brain) + learn-worker + lear
 kubernates/
 ├── kind-config.yaml                  the CLUSTER: 1 control plane + 2 workers, port 30080
 ├── eks/                              SAME APP ON AWS EKS (in demo-vpc), opened with port-forward → eks/README.md
+├── istio/                            ISTIO on EKS: canary + blue-green with VirtualService weights → istio/README.md
 ├── practice/                         HANDS-ON labs: Deployment / StatefulSet / DaemonSet,
 │                                     probes, volumes → see practice/README.md
 ├── manifests/                        the APP (applied in number order)
@@ -406,6 +407,31 @@ https://claude.ai/artifact/NABXR1TkttLbqr24Y4ah8b
 # deploying cluster autoscaler, HPA , metrics service and check scaling is working for pods and nodes
 
 https://claude.ai/artifact/Sr55p7YxwGj6LFtC4pit4T
+
+
+# Istio canary 
+
+https://claude.ai/artifact/TpUc81YA9prz8cXe7BrZ78#cmp
+
+https://claude.ai/artifact/8C1YrmBKDmxbPN6LRGnJHH
+
+# istio on eks
+
+https://claude.ai/artifact/FwyHfdwzU3cFw9ZGLP96db
+
+https://claude.ai/artifact/UYPZ69P5se1QyqnimBvUBD
+
+
+
+# RBAC
+
+https://claude.ai/artifact/V17tQFSuVDwiejYoAqmXHV
+
+# HELM 
+
+https://claude.ai/artifact/VgXnXCx8tmLefQQEDGRLs2
+
+
 
 
 

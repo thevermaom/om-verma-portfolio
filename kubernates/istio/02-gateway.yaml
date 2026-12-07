@@ -1,0 +1,40 @@
+# =====================================================================================================
+# 02-gateway.yaml – the GATEWAY = the FRONT DOOR of the mesh
+# =====================================================================================================
+#
+# A Gateway answers ONE question: "which host names and ports may come IN from outside?"
+# It does NOT say where the traffic goes after that – that is the job of the VirtualService (04, 05).
+#
+# The full path of a request from a browser:
+#
+#   browser
+#     → Cloudflare DNS        istio-canary.omverma.trade = CNAME to the NLB address
+#     → AWS NLB               om-eks-istio-gw (made from helm/gateway-values.yaml)
+#     → ingress gateway pod   an Envoy with NO app, in namespace istio-ingress, port 80
+#         this Gateway         "yes, I accept host istio-canary.omverma.trade on port 80"
+#         VirtualService shop  "send 90% to v1, 10% to v2"   (04-vs-canary.yaml)
+#     → shop-v1 or shop-v2 pod
+#
+# DNS is automatic: ExternalDNS (source "istio-gateway" in external-dns/values.yaml) reads the hosts
+# below and creates the Cloudflare CNAME records → NLB address. Delete the Gateway → records deleted.
+#
+# Check:  kubectl get gateway -n istio-demo
+#         nslookup istio-canary.omverma.trade
+
+apiVersion: networking.istio.io/v1 # API group for Istio ROUTING objects (Gateway, VirtualService, DestinationRule)
+kind: Gateway                      # the type of object: an Istio Gateway
+metadata:
+  name: shop-gw                    # the name – VirtualServices point to it with  gateways: [shop-gw]
+  namespace: istio-demo            # lives next to the apps (the gateway POD itself is in istio-ingress)
+spec:
+  selector:                        # WHICH Envoy pods should open this door? → pods with this label:
+    istio: ingressgateway          # the pods of the helm release "istio-ingressgateway" (helm/gateway-values.yaml)
+                                   # (the release name "istio-ingressgateway" is what gives them this label)
+  servers:                         # a list of "doors" (port + protocol + host names)
+    - port:                        # door number 1:
+        number: 80                 # listen on port 80 (the NLB forwards port 80 here)
+        name: http                 # just a name for this port
+        protocol: HTTP             # plain HTTP (no TLS here; HTTPS would be port 443 + a certificate)
+      hosts:                       # only requests with one of these Host headers are accepted:
+        - istio-canary.omverma.trade     # canary demo    → VirtualService "shop" (04-vs-canary.yaml)
+        - istio-bg.omverma.trade         # blue-green demo → VirtualService "bg"   (05-vs-bluegreen.yaml)

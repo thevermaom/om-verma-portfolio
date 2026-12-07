@@ -1,0 +1,54 @@
+# =====================================================================================================
+# 05-vs-bluegreen.yaml – BLUE-GREEN with a VIRTUALSERVICE
+# =====================================================================================================
+#
+# Blue-green = two FULL copies of the app. ALL users are on ONE colour; switch everybody at once.
+#
+#   istio-bg.omverma.trade ─→ gateway Envoy ─┬─ header x-preview: true → green  (test the new copy first)
+#                                            └─ everyone else: 100% blue         (live)
+#
+# Steps:
+#   1. green is deployed, users stay on blue (100 / 0). Testers check green with the x-preview header.
+#   2. SWITCH   = weights  blue 0 / green 100,  kubectl apply -f istio/05-vs-bluegreen.yaml
+#                 → live in ~0.1 s, 0 errors in the test. Blue keeps running (idle).
+#   3. ROLLBACK = flip back to 100 / 0 → instantly on blue again.
+#   4. Next release: deploy it into the IDLE colour (now blue) and repeat.
+#
+# Test:   curl -s http://istio-bg.omverma.trade/ | findstr title                           → Shop v1 (blue)
+#         curl -s -H "x-preview: true" http://istio-bg.omverma.trade/ | findstr title      → Shop v2 (green)
+
+apiVersion: networking.istio.io/v1 # Istio routing API
+kind: VirtualService               # routing rules
+metadata:
+  name: bg                         # name of these rules
+  namespace: istio-demo
+spec:
+  hosts:                           # these rules are for requests to:
+    - istio-bg.omverma.trade       # the OUTSIDE name (also listed in the Gateway, 02-gateway.yaml)
+    - bg                           # the INSIDE name (a pod calling http://bg)
+  gateways:                        # where the rules apply:
+    - shop-gw                      # traffic from outside through the front door
+    - mesh                         # pod → pod traffic inside the cluster
+  http:                            # rules, checked top to bottom, first match wins
+    # ---- rule 1: preview – only requests WITH the header see green ----
+    # (the ALB demo needed a separate preview host name for this; here it is one match rule)
+    - name: preview
+      match:
+        - headers:
+            x-preview:             # header named "x-preview"
+              exact: "true"        # with the value "true"
+      route:
+        - destination:
+            host: bg               # Service "bg"
+            subset: green          # group "green" (03-destinationrules.yaml)
+    # ---- rule 2: live – everybody else ----
+    - name: live
+      route:
+        - destination:
+            host: bg
+            subset: blue           # the LIVE colour right now
+          weight: 100              # 100% of users → blue
+        - destination:
+            host: bg
+            subset: green          # the IDLE colour (new version, waiting)
+          weight: 0                # 0% → nobody. Switch = change to blue 0 / green 100
