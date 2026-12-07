@@ -15,9 +15,9 @@ git push ─→ job 1 build-and-push ─OIDC→ role github-actions-ecr-push ─
 | Piece | Where | What it does |
 |---|---|---|
 | Job `deploy` | `.github/workflows/student-app-ci.yml` | runs after a successful build (or alone with a hand-given tag) |
-| IAM role | `github-actions-eks-deploy` · trust `iam/trust-policy.json` | same rule: this repo, branch `main` only |
+| IAM role | `github-actions-eks-deploy` · trust `iam/trust-policy.json` | same rule: this repo, branch `main` or `develop` (develop added for the Helm dev environment, `../helm/README.md`) |
 | IAM permission | `iam/eks-deploy-policy.json` | only `eks:DescribeCluster` on om-eks (to build the kubeconfig) |
-| EKS access entry | om-eks → Access → `github-actions-eks-deploy` | Kubernetes rights: **AmazonEKSEditPolicy, namespace `om` only** |
+| EKS access entry | om-eks → Access → `github-actions-eks-deploy` | Kubernetes rights: **AmazonEKSEditPolicy, namespaces `om`, `dev`, `prod` only** (dev/prod for the Helm pipeline) |
 | Rolling strategy | `eks/manifests/05-web-deployment.yaml` | `maxSurge: 1`, `maxUnavailable: 0`, `minReadySeconds: 5` → zero downtime |
 | Repo variable | `AWS_EKS_DEPLOY_ROLE_ARN` | which role the deploy job uses |
 
@@ -28,7 +28,7 @@ aws iam create-role --role-name github-actions-eks-deploy --assume-role-policy-d
 aws iam put-role-policy --role-name github-actions-eks-deploy --policy-name eks-describe-om-eks --policy-document file://eks-deploy-policy.json
 aws eks create-access-entry --cluster-name om-eks --region ap-south-1 --principal-arn arn:aws:iam::430013478045:role/github-actions-eks-deploy --type STANDARD
 aws eks associate-access-policy --cluster-name om-eks --region ap-south-1 --principal-arn arn:aws:iam::430013478045:role/github-actions-eks-deploy `
-  --policy-arn arn:aws:eks::aws:cluster-access-policy/AmazonEKSEditPolicy --access-scope type=namespace,namespaces=om
+  --policy-arn arn:aws:eks::aws:cluster-access-policy/AmazonEKSEditPolicy --access-scope type=namespace,namespaces=om,dev,prod
 gh variable set AWS_EKS_DEPLOY_ROLE_ARN --body "arn:aws:iam::430013478045:role/github-actions-eks-deploy" --repo thevermaom/om-verma-portfolio
 ```
 (`create-access-entry` right after `create-role` may say "invalid principal": wait ~10 s and retry.)
@@ -71,7 +71,7 @@ developer ──git push──→ GitHub ──Actions: student-app-ci.yml──
 |---|---|---|
 | Workflow | `.github/workflows/student-app-ci.yml` | checkout → AWS login (OIDC) → ECR login → `docker build` → push `:<sha7>` |
 | OIDC provider | AWS IAM: `token.actions.githubusercontent.com` | lets AWS trust GitHub's short-lived login tokens – **no access keys stored** |
-| IAM role | `github-actions-ecr-push` · trust `iam/trust-policy.json` | only repo `thevermaom/om-verma-portfolio`, branch `main` may use it |
+| IAM role | `github-actions-ecr-push` · trust `iam/trust-policy.json` | only repo `thevermaom/om-verma-portfolio`, branch `main` or `develop` may use it |
 | Permission | inline policy `iam/ecr-push-policy.json` | ECR login + push to **student-app only** |
 | Repo variable | GitHub → Settings → Secrets and variables → Actions → Variables: `AWS_ECR_ROLE_ARN` | tells the workflow which role to use |
 

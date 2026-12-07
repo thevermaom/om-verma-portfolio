@@ -1,0 +1,17 @@
+# =====================================================================================================
+# Chart.yaml – the chart's "ID card". Helm reads this first.
+# =====================================================================================================
+# A CHART = a folder that packages Kubernetes YAML as TEMPLATES + a file of settings (values.yaml).
+#   helm install  → Helm fills the templates with the values → sends the finished YAML to Kubernetes
+#   helm upgrade  → same, for a new version → Kubernetes does a rolling update
+#   helm rollback → go back to an earlier version (Helm keeps every version = "revision")
+
+apiVersion: v2                     # chart format version. v2 = Helm 3 and Helm 4 charts
+name: student-app                  # chart name (also used in labels: app.kubernetes.io/name)
+description: Student Records web app (Flask + Postgres) on EKS, deployed with Helm
+type: application                  # "application" = installs things. ("library" = only shared helpers)
+
+# Two different versions – easy to mix up:
+version: 0.1.0                     # version of the CHART (the templates). Raise it when you change templates/.
+appVersion: "1.0"                  # version of the APP (the Docker image). Used as the image tag if values.yaml
+                                   # does not set image.tag. The pipeline sets image.tag to the commit id.

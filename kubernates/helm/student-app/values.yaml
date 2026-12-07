@@ -1,0 +1,110 @@
+# =====================================================================================================
+# values.yaml – the DEFAULT settings of the chart
+# =====================================================================================================
+#
+# The templates in templates/ contain placeholders like  {{ .Values.replicaCount }}.
+# Helm replaces each placeholder with the value from THIS file.
+#
+# Every environment has its own SMALL file that only lists what is DIFFERENT from here:
+#   dev.yaml   → namespace dev   (branch develop)   1 pod, own Postgres
+#   prod.yaml  → namespace prod  (branch main)      2–4 pods with HPA, own Postgres
+#
+# 3 ways to set a value (the later one wins):
+#   1. this file (defaults)
+#   2. an environment file:   helm upgrade ... -f kubernates/helm/student-app/dev.yaml
+#   3. the command line:      helm upgrade ... --set image.tag=helm-abc1234     ← what the pipeline does
+#
+# See the finished YAML WITHOUT installing anything:
+#   helm template student-app kubernates/helm/student-app -n dev -f kubernates/helm/student-app/dev.yaml
+
+# ---------- how many pods ----------
+replicaCount: 2                    # number of web pods (ignored when autoscaling.enabled = true – the HPA decides)
+
+# ---------- which Docker image ----------
+image:
+  repository: 430013478045.dkr.ecr.ap-south-1.amazonaws.com/student-app   # my ECR repository
+  tag: ""                          # empty = use appVersion from Chart.yaml ("1.0"). The pipeline sets helm-<commit>.
+  pullPolicy: IfNotPresent         # download once per node, then reuse
+
+# ---------- names ----------
+# Every object is named after the RELEASE (the name in "helm install <release>"),
+# e.g. release "student-app" → Deployment student-app, StatefulSet student-app-postgres.
+nameOverride: ""                   # replaces the chart name in the labels
+fullnameOverride: ""               # replaces the whole object name
+
+# ---------- the container ----------
+containerPort: 8000                # the Flask app (gunicorn) listens on 8000 (kubernates/student-app/Dockerfile)
+
+# ---------- database connection ----------
+# The app reads DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_SSLMODE from a ConfigMap and DB_PASSWORD from a Secret.
+database:
+  configMapName: db-config         # ConfigMap with DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_SSLMODE
+  secretName: db-secret            # Secret with DB_PASSWORD. NEVER made by the chart: External Secrets copies it
+                                   # from AWS Secrets Manager (kubernates/helm/environments/02-db-externalsecrets.yaml)
+  createConfigMap: false           # true  → the chart makes the ConfigMap (templates/db-configmap.yaml)
+                                   # false → it must already exist (e.g. namespace om, made by eks/manifests/01)
+  host: postgres                   # DB Service name – only used when postgres.enabled = false
+  port: 5432
+  name: portfolio_db               # database name   (used when the chart makes the ConfigMap / Postgres)
+  user: om_user                    # database user
+  sslMode: disable                 # no TLS between app and DB (both inside the cluster)
+  waitForDb: true                  # an initContainer waits until the DB answers before the app starts
+
+# ---------- own Postgres database (OFF by default, ON in dev.yaml and prod.yaml) ----------
+# ON → templates/postgres.yaml makes a StatefulSet "<release>-postgres" + Service + a 1 GiB EBS disk,
+# and DB_HOST points to it. Each namespace then has its OWN data.
+postgres:
+  enabled: false
+  image: postgres:16-alpine
+  storage: 1Gi                     # size of the EBS disk (PVC data-<release>-postgres-0)
+  storageClassName: gp3            # kubernates/eks/storageclass-gp3.yaml
+  resources:
+    requests: { cpu: 50m, memory: 96Mi }
+    limits: { memory: 256Mi }
+
+# ---------- the Service (stable name inside the cluster) ----------
+service:
+  type: ClusterIP                  # internal only. Open it: kubectl port-forward -n dev svc/student-app 8081:80
+  port: 80                         # Service port → forwards to containerPort 8000
+
+# ---------- health check ----------
+readinessProbe:
+  path: /healthz                   # the app answers 200 here when it is ready
+  periodSeconds: 5                 # check every 5 s
+
+# ---------- rolling update (zero downtime) ----------
+rollingUpdate:
+  maxSurge: 1                      # start 1 extra NEW pod first
+  maxUnavailable: 0                # never have fewer ready pods than replicaCount
+minReadySeconds: 5                 # a new pod must stay ready 5 s before the next old one is removed
+terminationGracePeriodSeconds: 45  # time a pod gets to finish after "stop"
+preStopSleepSeconds: 15            # keep serving 15 s after "stop" (lets a load balancer move traffic away first)
+
+# ---------- CPU / memory of the web pods ----------
+resources:
+  requests:                        # reserved on the node (scheduler uses this)
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 192Mi                  # above this the container is killed (OOMKilled) and restarted
+
+# ---------- autoscaling (HPA) – OFF by default, ON in prod.yaml ----------
+autoscaling:
+  enabled: false                   # true → templates/hpa.yaml creates a HorizontalPodAutoscaler
+  minReplicas: 2
+  maxReplicas: 5
+  targetCPUUtilizationPercentage: 60   # add pods when average CPU > 60% of the request (50m)
+
+# ---------- Ingress (public URL through an AWS ALB) – OFF by default ----------
+# ⚠️ ON = the AWS Load Balancer Controller builds a NEW ALB (~$0.6/day). Keep it off unless you need a URL.
+ingress:
+  enabled: false
+  className: alb                   # handled by the AWS Load Balancer Controller
+  host: student-helm.omverma.trade # ExternalDNS creates the Cloudflare record automatically
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/healthcheck-path: /healthz
+    alb.ingress.kubernetes.io/inbound-cidrs: 223.233.75.24/32    # only MY IP
+    alb.ingress.kubernetes.io/load-balancer-name: om-eks-student-helm
+    alb.ingress.kubernetes.io/tags: project=om-eks-learning

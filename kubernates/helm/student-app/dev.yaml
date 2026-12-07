@@ -1,0 +1,22 @@
+# =====================================================================================================
+# dev.yaml – settings for the DEV environment (namespace dev)
+# =====================================================================================================
+# Only what is DIFFERENT from values.yaml. Helm merges: values.yaml first, then this file on top.
+#
+# Who uses it:  the pipeline, on every push / merge to the  develop  branch:
+#   helm upgrade --install student-app kubernates/helm/student-app -n dev -f kubernates/helm/student-app/dev.yaml --set image.tag=helm-<sha7>
+#
+# Dev = cheap and small: 1 web pod, no autoscaling, its own small database.
+
+replicaCount: 1                    # one pod is enough for testing
+
+database:
+  createConfigMap: true            # the chart makes ConfigMap db-config in namespace dev
+                                   # (db-secret comes from AWS: om-eks/student-app/db-dev)
+
+postgres:
+  enabled: true                    # own Postgres "student-app-postgres" → dev data never touches prod
+  storage: 1Gi
+
+autoscaling:
+  enabled: false                   # no HPA in dev

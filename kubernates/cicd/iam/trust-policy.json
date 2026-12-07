@@ -2,7 +2,7 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "OnlyGitHubActionsFromThisRepoMainBranch",
+      "Sid": "OnlyGitHubActionsFromThisRepoMainOrDevelopBranch",
       "Effect": "Allow",
       "Principal": {
         "Federated": "arn:aws:iam::430013478045:oidc-provider/token.actions.githubusercontent.com"
@@ -11,7 +11,10 @@
       "Condition": {
         "StringEquals": {
           "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
-          "token.actions.githubusercontent.com:sub": "repo:thevermaom@125112323/om-verma-portfolio@1455006291:ref:refs/heads/main"
+          "token.actions.githubusercontent.com:sub": [
+            "repo:thevermaom@125112323/om-verma-portfolio@1455006291:ref:refs/heads/main",
+            "repo:thevermaom@125112323/om-verma-portfolio@1455006291:ref:refs/heads/develop"
+          ]
         }
       }
     }

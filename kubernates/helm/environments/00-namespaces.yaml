@@ -1,0 +1,23 @@
+# =====================================================================================================
+# 00-namespaces.yaml – the two ENVIRONMENTS as namespaces in the same cluster (om-eks)
+# =====================================================================================================
+#
+#   branch develop ──pipeline──→ namespace dev    (helm release student-app, values dev.yaml)
+#   branch main    ──pipeline──→ namespace prod   (helm release student-app, values prod.yaml)
+#
+# Applied ONCE by an admin (me, kubectl as terraform-user) – NOT by the pipeline:
+# the pipeline's role may only work INSIDE these namespaces, it cannot create namespaces.
+#   kubectl apply -f kubernates/helm/environments/
+apiVersion: v1                     # core Kubernetes API
+kind: Namespace
+metadata:
+  name: dev                        # the DEV environment
+  labels:
+    environment: dev               # just a tag – handy for:  kubectl get ns -l environment
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: prod                       # the PROD environment
+  labels:
+    environment: prod

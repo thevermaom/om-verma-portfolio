@@ -1,0 +1,27 @@
+# =====================================================================================================
+# templates/hpa.yaml – HorizontalPodAutoscaler. Created ONLY when autoscaling.enabled = true.
+# (the whole file is inside an "if" → with false, Helm outputs nothing for it)
+# =====================================================================================================
+{{- if .Values.autoscaling.enabled }}
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ include "student-app.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "student-app.labels" . | nindent 4 }}
+spec:
+  scaleTargetRef:                                  # WHAT to scale: our Deployment
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ include "student-app.fullname" . }}
+  minReplicas: {{ .Values.autoscaling.minReplicas }}
+  maxReplicas: {{ .Values.autoscaling.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ .Values.autoscaling.targetCPUUtilizationPercentage }}
+{{- end }}

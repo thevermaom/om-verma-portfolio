@@ -1,0 +1,73 @@
+# =====================================================================================================
+# templates/deployment.yaml – the web pods. Same as eks/manifests/05-web-deployment.yaml, but with
+# placeholders filled from values.yaml.
+# (Careful: Helm reads double curly braces EVERYWHERE in a template, even inside a # comment.)
+# =====================================================================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "student-app.fullname" . }}              # → student-app
+  namespace: {{ .Release.Namespace }}                       # → dev or prod
+  labels:
+    {{- include "student-app.labels" . | nindent 4 }}       # paste the labels, indented 4 spaces
+    app.kubernetes.io/component: web
+spec:
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.replicaCount }}                      # only when there is NO HPA (else the HPA sets it)
+  {{- end }}
+  strategy:
+    type: RollingUpdate                                     # replace pods a few at a time
+    rollingUpdate:
+      maxSurge: {{ .Values.rollingUpdate.maxSurge }}
+      maxUnavailable: {{ .Values.rollingUpdate.maxUnavailable }}
+  minReadySeconds: {{ .Values.minReadySeconds }}
+  revisionHistoryLimit: 5                                   # old ReplicaSets kept by Kubernetes
+  selector:
+    matchLabels:
+      {{- include "student-app.webSelectorLabels" . | nindent 6 }}   # release labels + component: web
+  template:
+    metadata:
+      labels:
+        {{- include "student-app.webSelectorLabels" . | nindent 8 }}
+      annotations:
+        # changes on every "helm upgrade" with a new tag → makes it easy to see which deploy made the pod
+        student-app/image-tag: {{ include "student-app.imageTag" . | quote }}
+        # changes when the DB ConfigMap content changes → pods restart and read the new values
+        checksum/db-config: {{ include (print $.Template.BasePath "/db-configmap.yaml") . | sha256sum }}
+    spec:
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      {{- if .Values.database.waitForDb }}
+      initContainers:                                       # runs FIRST: wait until Postgres answers
+        - name: wait-for-db
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - until nc -z {{ include "student-app.dbHost" . }} {{ .Values.database.port }}; do echo waiting for db; sleep 2; done
+          resources:
+            requests: { cpu: 5m, memory: 8Mi }
+            limits: { memory: 16Mi }
+      {{- end }}
+      containers:
+        - name: web
+          image: "{{ .Values.image.repository }}:{{ include "student-app.imageTag" . }}"   # e.g. …/student-app:abc1234
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.containerPort }}
+          envFrom:                                          # every key of these objects becomes an env variable
+            - configMapRef:
+                name: {{ .Values.database.configMapName }}  # DB_HOST, DB_PORT, DB_NAME, DB_USER …
+            - secretRef:
+                name: {{ .Values.database.secretName }}     # DB_PASSWORD
+          readinessProbe:                                   # gets traffic only when /healthz answers 200
+            httpGet:
+              path: {{ .Values.readinessProbe.path }}
+              port: http
+            periodSeconds: {{ .Values.readinessProbe.periodSeconds }}
+          lifecycle:
+            preStop:                                        # on "stop": keep serving a few seconds first
+              sleep:
+                seconds: {{ .Values.preStopSleepSeconds }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}    # copy the whole resources block from values.yaml

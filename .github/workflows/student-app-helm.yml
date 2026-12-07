@@ -1,0 +1,235 @@
+# =====================================================================================================
+# CI/CD with HELM for the Student Records app – TWO ENVIRONMENTS: dev and prod
+# =====================================================================================================
+#
+#   BRANCH            NAMESPACE   VALUES FILE                            WHAT RUNS
+#   pull request  →   (none)      dev.yaml + prod.yaml (only checked)    lint
+#   develop       →   dev         kubernates/helm/student-app/dev.yaml   lint → build → deploy
+#   main          →   prod        kubernates/helm/student-app/prod.yaml  lint → build → deploy
+#
+#   Normal flow:  feature branch ──PR──→ develop  (deploys to DEV, test it there)
+#                 develop        ──PR──→ main     (deploys to PROD)
+#
+#   JOB 1 lint            helm lint with dev.yaml and prod.yaml, helm template (no AWS)
+#   JOB 2 build-and-push  OIDC login → docker build → ECR student-app:helm-<sha7>                  (CI)
+#   JOB 3 deploy          pick env from the branch → OIDC login →
+#                         helm upgrade --install student-app -n <env> -f <env>.yaml --set image.tag=… (CD)
+#                         --rollback-on-failure: pods not ready in 5 min → back to the last good revision
+#
+# Runs on push to develop/main when the chart, the app code or this file changes, or by hand:
+#   Actions tab → "student-app Helm CI/CD" → Run workflow → choose the BRANCH (develop = dev, main = prod)
+#   or:  gh workflow run student-app-helm.yml --ref develop -f image_tag=helm-abc1234
+#
+# The ENVIRONMENT always comes from the BRANCH (never from a free text input), so a run from develop can
+# never deploy to prod.
+#
+# AWS side (kubernates/cicd/README.md + kubernates/helm/README.md):
+#   roles github-actions-ecr-push / github-actions-eks-deploy trust branches main AND develop
+#   (kubernates/cicd/iam/trust-policy.json); the deploy role has AmazonEKSEditPolicy in om, dev, prod.
+name: student-app Helm CI/CD (develop → dev, main → prod)
+
+# ── WHEN does it run? ──
+on:
+  pull_request:                                  # 1) a PR into develop or main → lint only, never deploys
+    branches: [develop, main]
+    paths:
+      - "kubernates/helm/**"
+      - "kubernates/student-app/**"
+      - ".github/workflows/student-app-helm.yml"
+  push:                                          # 2) a push / merged PR on develop or main → deploy
+    branches: [develop, main]
+    paths:
+      - "kubernates/helm/**"                     #    chart or dev.yaml / prod.yaml changed
+      - "kubernates/student-app/**"              #    app code changed
+      - ".github/workflows/student-app-helm.yml" #    this file changed
+  workflow_dispatch:                             # 3) by hand – the branch you pick decides dev or prod
+    inputs:
+      image_tag:
+        description: "Deploy this existing ECR tag instead of building (e.g. helm-abc1234). Empty = build a new one."
+        required: false
+        default: ""
+
+# ── what the workflow's GitHub token may do (as little as possible) ──
+permissions:
+  id-token: write                # needed for the OIDC login to AWS (no AWS keys stored in GitHub)
+  contents: read                 # read (check out) the code
+
+# ── settings used by many steps ──
+env:
+  AWS_REGION: ap-south-1                          # Mumbai
+  ECR_REPOSITORY: student-app                     # ECR repository name
+  EKS_CLUSTER: om-eks                             # cluster name
+  HELM_RELEASE: student-app                       # release name (same in both namespaces)
+  CHART_PATH: kubernates/helm/student-app         # the chart folder (dev.yaml + prod.yaml are inside it)
+  HELM_VERSION: v4.3.2                            # same Helm as on my laptop
+
+concurrency:                                      # one deploy per BRANCH at a time (dev and prod may run together)
+  group: student-app-helm-${{ github.ref_name }}
+  cancel-in-progress: false                       # wait for the running one, don't kill it mid-deploy
+
+jobs:
+  # ───────────────────────────── 1. LINT (check the chart for BOTH environments) ─────────────────────────────
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Install Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      # helm lint = checks the chart for mistakes. Once per environment file, so a typo in prod.yaml is
+      # caught already on the PR into develop – long before it reaches main.
+      - name: helm lint (defaults, dev.yaml, prod.yaml)
+        run: |
+          helm lint "$CHART_PATH"
+          helm lint "$CHART_PATH" -f "$CHART_PATH/dev.yaml"
+          helm lint "$CHART_PATH" -f "$CHART_PATH/prod.yaml"
+
+      # helm template = fill the templates and PRINT the YAML (nothing is sent to the cluster)
+      - name: helm template (show what dev and prod would get)
+        run: |
+          for ENV in dev prod; do
+            helm template "$HELM_RELEASE" "$CHART_PATH" -n "$ENV" -f "$CHART_PATH/$ENV.yaml" --set image.tag=preview > "rendered-$ENV.yaml"
+            {
+              echo "<details><summary>Rendered YAML for <b>$ENV</b></summary>"
+              echo
+              echo '```yaml'
+              cat "rendered-$ENV.yaml"
+              echo '```'
+              echo "</details>"
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
+
+  # ───────────────────────────── 2. CI: build + push the image ─────────────────────────────
+  build-and-push:
+    needs: lint                    # only if the chart is OK
+    # not for pull requests (no deploy from PRs), and not when a tag was given by hand
+    if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.image_tag == '') }}
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}   # hand the tag to the deploy job
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Log in to AWS with OIDC (ECR push role)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ECR_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Log in to ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # tag = "helm-" + first 7 characters of the commit id, e.g. helm-d5fcbec
+      - name: Pick the image tag
+        id: tag
+        run: echo "tag=helm-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push the image
+        uses: docker/build-push-action@v6
+        with:
+          context: kubernates/student-app      # app code + Dockerfile
+          platforms: linux/amd64               # EKS nodes are x86 (t3.medium)
+          push: true
+          tags: ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ steps.tag.outputs.tag }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # ───────────────────────────── 3. CD: helm upgrade into dev or prod ─────────────────────────────
+  deploy:
+    needs: [lint, build-and-push]
+    # after a successful build, OR by hand with a tag (then build-and-push was skipped);
+    # and ONLY from develop or main
+    if: ${{ always() && needs.lint.result == 'success' && (github.ref_name == 'develop' || github.ref_name == 'main') && (needs.build-and-push.result == 'success' || (needs.build-and-push.result == 'skipped' && github.event_name == 'workflow_dispatch' && inputs.image_tag != '')) }}
+    runs-on: ubuntu-latest
+    steps:
+      # THE KEY STEP: the branch decides the environment
+      #   develop → dev  (namespace dev,  dev.yaml)
+      #   main    → prod (namespace prod, prod.yaml)
+      - name: Pick the environment from the branch
+        id: env
+        run: |
+          case "$GITHUB_REF_NAME" in
+            develop) ENV=dev ;;
+            main)    ENV=prod ;;
+            *)       echo "::error::Branch $GITHUB_REF_NAME does not deploy"; exit 1 ;;
+          esac
+          echo "env=$ENV" >> "$GITHUB_OUTPUT"
+          echo "Branch $GITHUB_REF_NAME → namespace $ENV, values $CHART_PATH/$ENV.yaml"
+
+      - name: Check out the code       # Helm needs the chart folder on the runner
+        uses: actions/checkout@v4
+
+      - name: Log in to AWS with OIDC (deploy role)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_EKS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Install Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: Install kubectl (for the summary)
+        uses: azure/setup-kubectl@v4
+        with:
+          version: v1.37.1
+
+      # writes ~/.kube/config – Helm uses the same file as kubectl to reach the cluster
+      - name: Connect to EKS
+        run: aws eks update-kubeconfig --name "$EKS_CLUSTER" --region "$AWS_REGION"
+
+      - name: Choose the image tag
+        id: tag
+        env:
+          BUILT: ${{ needs.build-and-push.outputs.tag }}
+          GIVEN: ${{ inputs.image_tag }}
+        run: |
+          TAG="${GIVEN:-$BUILT}"                  # the hand-given tag, else the one just built
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Deploying image tag: $TAG"
+
+      # THE deploy, one command:
+      #   upgrade --install        install if the release does not exist yet, else upgrade it
+      #   --namespace <env>        dev or prod (namespaces + db-secret made once: kubernates/helm/environments/)
+      #   -f <env>.yaml            the environment's settings, on top of values.yaml
+      #   --set image.tag=...      override ONE value
+      #   --rollback-on-failure    wait until all pods are ready; if not (within --timeout) → automatic rollback
+      #   --timeout 6m             the first install also creates the Postgres EBS disk → give it time
+      - name: helm upgrade --install (${{ steps.env.outputs.env }})
+        env:
+          ENV: ${{ steps.env.outputs.env }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          helm upgrade --install "$HELM_RELEASE" "$CHART_PATH" \
+            --namespace "$ENV" \
+            -f "$CHART_PATH/$ENV.yaml" \
+            --set image.tag="$TAG" \
+            --rollback-on-failure \
+            --timeout 6m \
+            --history-max 10 \
+            --description "CD ${GITHUB_SHA::7} run ${GITHUB_RUN_ID} ($GITHUB_REF_NAME → $ENV): tag $TAG"
+
+      - name: Summary                  # always: environment, revisions, pods
+        if: ${{ always() }}
+        env:
+          ENV: ${{ steps.env.outputs.env }}
+        run: |
+          {
+            echo "### CD (Helm) → **$ENV** – ${{ job.status }}"
+            echo "Branch \`$GITHUB_REF_NAME\` · image tag \`${{ steps.tag.outputs.tag }}\`"
+            echo '```'
+            helm history "$HELM_RELEASE" -n "$ENV" --max 5
+            echo
+            kubectl get pods,hpa -n "$ENV" -l app.kubernetes.io/instance="$HELM_RELEASE" -o wide
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

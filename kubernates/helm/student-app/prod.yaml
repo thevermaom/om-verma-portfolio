@@ -1,0 +1,30 @@
+# =====================================================================================================
+# prod.yaml – settings for the PROD environment (namespace prod)
+# =====================================================================================================
+# Only what is DIFFERENT from values.yaml. Helm merges: values.yaml first, then this file on top.
+#
+# Who uses it:  the pipeline, on every push / merge to the  main  branch:
+#   helm upgrade --install student-app kubernates/helm/student-app -n prod -f kubernates/helm/student-app/prod.yaml --set image.tag=helm-<sha7>
+#
+# Prod = always available: at least 2 pods, autoscaling up to 4, its own database.
+
+database:
+  createConfigMap: true            # the chart makes ConfigMap db-config in namespace prod
+                                   # (db-secret comes from AWS: om-eks/student-app/db-prod)
+
+postgres:
+  enabled: true                    # own Postgres "student-app-postgres" with prod data only
+  storage: 2Gi                     # a bit more room than dev
+
+autoscaling:
+  enabled: true                    # HPA decides the number of pods (replicaCount is ignored)
+  minReplicas: 2                   # never fewer than 2 → one pod can die / be replaced without downtime
+  maxReplicas: 4
+  targetCPUUtilizationPercentage: 60
+
+resources:
+  requests:
+    cpu: 100m                      # more reserved CPU than dev
+    memory: 96Mi
+  limits:
+    memory: 256Mi

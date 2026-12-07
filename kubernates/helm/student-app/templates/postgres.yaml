@@ -1,0 +1,80 @@
+# =====================================================================================================
+# templates/postgres.yaml – the environment's OWN database. Created ONLY when postgres.enabled = true.
+# Same as eks/manifests/03 + 04, but one per release → dev and prod each have their own data.
+#
+#   Service     student-app-postgres   :5432   (DB_HOST in the ConfigMap points here)
+#   StatefulSet student-app-postgres   1 pod "student-app-postgres-0" + its own EBS disk
+#
+# ⚠️ "helm uninstall" does NOT delete the disk (PVC data-student-app-postgres-0): the data survives.
+#    Delete it by hand when you really want the data gone: kubectl delete pvc -n dev data-student-app-postgres-0
+# =====================================================================================================
+{{- if .Values.postgres.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "student-app.dbHost" . }}                 # student-app-postgres
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "student-app.labels" . | nindent 4 }}
+    app.kubernetes.io/component: postgres
+spec:
+  selector:
+    {{- include "student-app.dbSelectorLabels" . | nindent 4 }}   # only the Postgres pod
+  ports:
+    - name: postgres
+      port: {{ .Values.database.port }}
+      targetPort: postgres
+---
+apiVersion: apps/v1
+kind: StatefulSet                                            # fixed pod name + its own disk that survives restarts
+metadata:
+  name: {{ include "student-app.dbHost" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "student-app.labels" . | nindent 4 }}
+    app.kubernetes.io/component: postgres
+spec:
+  serviceName: {{ include "student-app.dbHost" . }}
+  replicas: 1                                                # one database (no replication in this lab)
+  selector:
+    matchLabels:
+      {{- include "student-app.dbSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "student-app.dbSelectorLabels" . | nindent 8 }}
+    spec:
+      containers:
+        - name: postgres
+          image: {{ .Values.postgres.image }}
+          ports:
+            - name: postgres
+              containerPort: 5432
+          env:                                               # read by the postgres image on its FIRST start only
+            - name: POSTGRES_DB
+              valueFrom: { configMapKeyRef: { name: {{ .Values.database.configMapName }}, key: DB_NAME } }
+            - name: POSTGRES_USER
+              valueFrom: { configMapKeyRef: { name: {{ .Values.database.configMapName }}, key: DB_USER } }
+            - name: POSTGRES_PASSWORD                        # from AWS Secrets Manager (via External Secrets)
+              valueFrom: { secretKeyRef: { name: {{ .Values.database.secretName }}, key: DB_PASSWORD } }
+            - name: PGDATA                                   # sub-folder: a new EBS disk has "lost+found" at its top
+              value: /var/lib/postgresql/data/pgdata
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+          readinessProbe:                                    # "can postgres accept connections?"
+            exec:
+              command: ["sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+            periodSeconds: 5
+          resources:
+            {{- toYaml .Values.postgres.resources | nindent 12 }}
+  volumeClaimTemplates:                                      # → PVC data-<release>-postgres-0 → AWS EBS disk
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: {{ .Values.postgres.storageClassName }}
+        resources:
+          requests:
+            storage: {{ .Values.postgres.storage }}
+{{- end }}

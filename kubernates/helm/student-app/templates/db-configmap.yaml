@@ -1,0 +1,19 @@
+# =====================================================================================================
+# templates/db-configmap.yaml – the NON-secret DB settings. Created ONLY when database.createConfigMap = true
+# (dev.yaml, prod.yaml). The password is NOT here: Secret db-secret comes from AWS via External Secrets.
+# =====================================================================================================
+{{- if .Values.database.createConfigMap }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Values.database.configMapName }}        # db-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "student-app.labels" . | nindent 4 }}
+data:                                               # every value must be text → quote
+  DB_HOST: {{ include "student-app.dbHost" . | quote }}     # student-app-postgres (own DB) or database.host
+  DB_PORT: {{ .Values.database.port | quote }}
+  DB_NAME: {{ .Values.database.name | quote }}
+  DB_USER: {{ .Values.database.user | quote }}
+  DB_SSLMODE: {{ .Values.database.sslMode | quote }}
+{{- end }}
