@@ -1,0 +1,62 @@
+# =====================================================================================================
+# loki-values.yaml – Loki = the LOG DATABASE (stores the lines Alloy sends, answers Grafana's LogQL queries)
+# Chart: grafana-community/loki 21.6.6 (Loki 3.7) · installed by install.ps1 as release "loki" in namespace logging
+#
+#   Alloy (every node) ──push──► loki.logging.svc:3100 ──► 10 GiB gp3 disk (chunks + TSDB index)
+#                                        ▲
+#   Grafana ──LogQL query────────────────┘
+#
+# Small on purpose: ONE pod ("Monolithic" = all Loki parts in one process), files on its own EBS disk,
+# logs deleted after 7 days. Good up to a few GB/day – this cluster makes a few MB/day.
+# =====================================================================================================
+deploymentMode: Monolithic            # one pod runs everything (distributor, ingester, querier, compactor…)
+
+loki:
+  auth_enabled: false                 # single tenant: no X-Scope-OrgID header needed (only reachable inside the cluster)
+  commonConfig:
+    replication_factor: 1             # one copy – there is only one pod
+  storage:
+    type: filesystem                  # chunks + index on the pod's disk (/var/loki), no S3 bucket needed
+  schemaConfig:                       # how data is laid out on disk; never edit a "from" in the past, only add new entries
+    configs:
+      - from: "2026-12-01"
+        store: tsdb                   # current index type
+        object_store: filesystem
+        schema: v13
+        index:
+          prefix: index_
+          period: 24h                 # one index file per day
+  limits_config:                      # merged with the chart's defaults
+    retention_period: 168h            # 7 days, then the compactor deletes the logs
+    allow_structured_metadata: true
+  compactor:
+    retention_enabled: true           # without this, retention_period is ignored and the disk fills up
+    delete_request_store: filesystem
+  pattern_ingester:
+    enabled: true                     # Grafana "Logs Drilldown" → Patterns tab (groups similar lines)
+
+singleBinary:
+  replicas: 1
+  persistence:
+    enabled: true
+    size: 10Gi                        # EBS gp3 ≈ $0.9/month; PVC storage-loki-0
+    storageClass: gp3                 # kubernates/eks/storageclass-gp3.yaml
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { memory: 768Mi }
+
+# The other deployment modes' parts → 0 pods
+read: { replicas: 0 }
+write: { replicas: 0 }
+backend: { replicas: 0 }
+
+gateway:
+  enabled: false                      # no nginx in front: Alloy + Grafana talk to the "loki" Service directly
+chunksCache:
+  enabled: false                      # memcached caches want GBs of RAM – not needed at this size
+resultsCache:
+  enabled: false
+lokiCanary:
+  enabled: false                      # synthetic test-log writer – extra pods, not needed
+test:
+  enabled: false                      # the helm test needs the canary

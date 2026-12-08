@@ -1,0 +1,221 @@
+{
+  "uid": "pdf-uploader-logs",
+  "title": "PDF uploader – S3 access & logs",
+  "description": "Logs of student-app-pdf-uploader (kubernates/pdf-uploader) from Loki. Source: kubernates/logging/dashboards/pdf-uploader.json",
+  "tags": ["pdf-uploader", "s3", "loki"],
+  "timezone": "browser",
+  "editable": false,
+  "graphTooltip": 1,
+  "refresh": "30s",
+  "schemaVersion": 41,
+  "time": { "from": "now-6h", "to": "now" },
+  "templating": {
+    "list": [
+      {
+        "name": "namespace",
+        "label": "Namespace",
+        "type": "query",
+        "datasource": { "type": "loki", "uid": "loki" },
+        "query": { "type": 1, "label": "namespace", "stream": "{container=\"pdf-uploader\"}", "refId": "ns" },
+        "definition": "label_values({container=\"pdf-uploader\"}, namespace)",
+        "refresh": 2,
+        "current": { "text": "dev", "value": "dev" },
+        "sort": 1
+      },
+      {
+        "name": "search",
+        "label": "Search in logs",
+        "type": "textbox",
+        "query": "",
+        "current": { "text": "", "value": "" }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "S3 access check OK (pod starts)",
+      "description": "Each gunicorn worker logs 'S3 access check OK' at start after list + put + head on the bucket with the IRSA role. 2 per pod start.",
+      "gridPos": { "x": 0, "y": 0, "w": 6, "h": 5 },
+      "datasource": { "type": "loki", "uid": "loki" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(count_over_time({namespace=\"$namespace\", container=\"pdf-uploader\"} |= \"S3 access check OK\" [$__range]))",
+          "queryType": "instant"
+        }
+      ],
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background", "graphMode": "none", "textMode": "value" },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "0",
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "text", "value": null }, { "color": "green", "value": 1 } ] }
+        }
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "S3 access check FAILED",
+      "description": "'S3 access check FAILED at <step>' – the role / bucket / IAM policy is wrong. See the S3 access check log panel.",
+      "gridPos": { "x": 6, "y": 0, "w": 6, "h": 5 },
+      "datasource": { "type": "loki", "uid": "loki" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(count_over_time({namespace=\"$namespace\", container=\"pdf-uploader\"} |= \"S3 access check FAILED\" [$__range]))",
+          "queryType": "instant"
+        }
+      ],
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background", "graphMode": "none", "textMode": "value" },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "0",
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "red", "value": 1 } ] }
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "PDFs uploaded to S3",
+      "description": "Lines 'uploaded s3://<bucket>/uploads/…' – logged after put_object succeeded.",
+      "gridPos": { "x": 12, "y": 0, "w": 6, "h": 5 },
+      "datasource": { "type": "loki", "uid": "loki" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(count_over_time({namespace=\"$namespace\", container=\"pdf-uploader\"} |= \"uploaded s3://\" [$__range]))",
+          "queryType": "instant"
+        }
+      ],
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "value", "graphMode": "none", "textMode": "value" },
+      "fieldConfig": { "defaults": { "noValue": "0", "color": { "mode": "fixed", "fixedColor": "blue" } } }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "AWS call errors",
+      "description": "'AWS call failed' – a boto3 ClientError/BotoCoreError during a request (HTTP 502 to the user).",
+      "gridPos": { "x": 18, "y": 0, "w": 6, "h": 5 },
+      "datasource": { "type": "loki", "uid": "loki" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(count_over_time({namespace=\"$namespace\", container=\"pdf-uploader\"} |= \"AWS call failed\" [$__range]))",
+          "queryType": "instant"
+        }
+      ],
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background", "graphMode": "none", "textMode": "value" },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "0",
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "red", "value": 1 } ] }
+        }
+      }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Uploads to S3 by source",
+      "description": "upload = a user/curl sent a file (POST /upload) · simulate = the app made a sample PDF (POST /simulate)",
+      "gridPos": { "x": 0, "y": 5, "w": 12, "h": 8 },
+      "datasource": { "type": "loki", "uid": "loki" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (source) (count_over_time({namespace=\"$namespace\", container=\"pdf-uploader\"} |= \"uploaded s3://\" | regexp `\\((?P<bytes>\\d+) bytes, (?P<source>\\w+)\\)` [$__auto]))",
+          "legendFormat": "{{source}}",
+          "queryType": "range"
+        }
+      ],
+      "fieldConfig": { "defaults": { "custom": { "drawStyle": "bars", "fillOpacity": 70, "stacking": { "mode": "normal" } }, "unit": "short", "decimals": 0 } },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "HTTP requests by status (health checks not stored)",
+      "description": "From gunicorn's access log. 201 = uploaded, 302 = simulate from the web page, 400/413/415 = rejected input, 502 = AWS error.",
+      "gridPos": { "x": 12, "y": 5, "w": 12, "h": 8 },
+      "datasource": { "type": "loki", "uid": "loki" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (status) (count_over_time({namespace=\"$namespace\", container=\"pdf-uploader\"} | regexp `\"(?P<method>[A-Z]+) (?P<path>[^ ?]+)[^\"]* HTTP/[0-9.]+\" (?P<status>\\d{3}) ` [$__auto]))",
+          "legendFormat": "{{status}}",
+          "queryType": "range"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "custom": { "drawStyle": "bars", "fillOpacity": 70, "stacking": { "mode": "normal" } }, "unit": "short", "decimals": 0 },
+        "overrides": [
+          { "matcher": { "id": "byRegexp", "options": "^2.." }, "properties": [ { "id": "color", "value": { "mode": "fixed", "fixedColor": "green" } } ] },
+          { "matcher": { "id": "byRegexp", "options": "^3.." }, "properties": [ { "id": "color", "value": { "mode": "fixed", "fixedColor": "blue" } } ] },
+          { "matcher": { "id": "byRegexp", "options": "^4.." }, "properties": [ { "id": "color", "value": { "mode": "fixed", "fixedColor": "orange" } } ] },
+          { "matcher": { "id": "byRegexp", "options": "^5.." }, "properties": [ { "id": "color", "value": { "mode": "fixed", "fixedColor": "red" } } ] }
+        ]
+      },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 7,
+      "type": "logs",
+      "title": "S3 access check (startup) + AWS errors",
+      "description": "The proof that the pod can reach the bucket: identity (assumed IRSA role), bucket, list/put/head results.",
+      "gridPos": { "x": 0, "y": 13, "w": 24, "h": 7 },
+      "datasource": { "type": "loki", "uid": "loki" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{namespace=\"$namespace\", container=\"pdf-uploader\"} |~ \"S3 access check|AWS call failed\"",
+          "queryType": "range"
+        }
+      ],
+      "options": { "showTime": true, "wrapLogMessage": true, "sortOrder": "Descending", "enableLogDetails": true, "showLabels": false }
+    },
+    {
+      "id": 8,
+      "type": "table",
+      "title": "Uploaded files",
+      "gridPos": { "x": 0, "y": 20, "w": 24, "h": 8 },
+      "datasource": { "type": "loki", "uid": "loki" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{namespace=\"$namespace\", container=\"pdf-uploader\"} |= \"uploaded s3://\" | regexp `uploaded s3://(?P<bucket>[^/]+)/(?P<key>\\S+) \\((?P<bytes>\\d+) bytes, (?P<source>\\w+)\\)`",
+          "queryType": "range"
+        }
+      ],
+      "transformations": [
+        { "id": "extractFields", "options": { "source": "labels", "format": "auto", "replace": false, "keepTime": false } },
+        {
+          "id": "organize",
+          "options": {
+            "includeByName": { "Time": true, "key": true, "bytes": true, "source": true, "bucket": true, "pod": true },
+            "indexByName": { "Time": 0, "source": 1, "key": 2, "bytes": 3, "bucket": 4, "pod": 5 },
+            "renameByName": { "Time": "Uploaded", "key": "S3 key", "bytes": "Bytes", "source": "Source", "bucket": "Bucket", "pod": "Pod" }
+          }
+        },
+        { "id": "sortBy", "options": { "sort": [ { "field": "Uploaded", "desc": true } ] } }
+      ],
+      "options": { "showHeader": true, "cellHeight": "sm" }
+    },
+    {
+      "id": 9,
+      "type": "logs",
+      "title": "All pdf-uploader logs (filter: $search)",
+      "gridPos": { "x": 0, "y": 28, "w": 24, "h": 12 },
+      "datasource": { "type": "loki", "uid": "loki" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{namespace=\"$namespace\", container=\"pdf-uploader\"} |~ \"(?i)$search\"",
+          "queryType": "range"
+        }
+      ],
+      "options": { "showTime": true, "wrapLogMessage": true, "sortOrder": "Descending", "enableLogDetails": true, "showLabels": false, "prettifyLogMessage": false }
+    }
+  ]
+}

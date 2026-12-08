@@ -1,0 +1,60 @@
+# =====================================================================================================
+# grafana-values.yaml – Grafana = the UI (search logs, dashboards). It stores no logs itself; it asks Loki.
+# Chart: grafana-community/grafana 14.7.1 (Grafana 13) · installed by install.ps1 as release "grafana" in namespace logging
+#
+# Open it (no ALB → no cost, not on the internet):
+#   kubectl port-forward -n logging svc/grafana 3000:80      → http://localhost:3000   user: admin
+#   password: kubectl get secret -n logging grafana -o jsonpath="{.data.admin-password}" (base64 → decode)
+#
+# Everything is PROVISIONED from git: the Loki datasource (below) and the dashboard
+# (dashboards/pdf-uploader.json → ConfigMap with label grafana_dashboard=1 → the sidecar loads it).
+# So Grafana needs no disk: if the pod is replaced, it comes back with the same datasource + dashboard.
+# =====================================================================================================
+adminUser: admin
+# adminPassword NOT set → the chart makes a random one in Secret "grafana" (never in git)
+
+persistence:
+  enabled: false                      # settings come from git (see above); UI-only changes are lost on restart
+
+resources:
+  requests: { cpu: 50m, memory: 128Mi }
+  limits: { memory: 384Mi }
+
+service:
+  type: ClusterIP                     # internal only – reach it with kubectl port-forward
+
+# ---------- the datasource: Loki in the same namespace ----------
+datasources:
+  datasources.yaml:
+    apiVersion: 1
+    datasources:
+      - name: Loki
+        uid: loki                     # fixed uid – the dashboard JSON refers to it
+        type: loki
+        access: proxy                 # Grafana's server calls Loki (the browser never does)
+        url: http://loki.logging.svc.cluster.local:3100
+        isDefault: true
+        jsonData:
+          maxLines: 2000
+
+# ---------- dashboards from ConfigMaps (made by install.ps1 from dashboards/*.json) ----------
+sidecar:
+  dashboards:
+    enabled: true
+    label: grafana_dashboard          # any ConfigMap with this label…
+    labelValue: "1"
+    searchNamespace: logging          # …in namespace logging is loaded as a dashboard
+    folderAnnotation: grafana_folder  # annotation on the ConfigMap = folder name in Grafana
+    provider:
+      foldersFromFilesStructure: true
+      allowUiUpdates: false           # edit the JSON in git, not in the UI
+
+grafana.ini:
+  analytics:
+    reporting_enabled: false
+    check_for_updates: false
+  users:
+    default_theme: dark
+
+testFramework:
+  enabled: false
