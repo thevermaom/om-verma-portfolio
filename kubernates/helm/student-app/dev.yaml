@@ -20,3 +20,14 @@ postgres:
 
 autoscaling:
   enabled: false                   # no HPA in dev
+
+pdfUploader:
+  enabled: true                    # PDF upload endpoint → S3 bucket of DEV only
+  replicaCount: 1
+  roleArn: arn:aws:iam::430013478045:role/om-eks-pdf-uploader-dev     # trusts ONLY dev/student-app-pdf-uploader
+  s3:
+    bucket: omverma-pdf-uploads-dev-430013478045
+  ingress:
+    annotations:
+      alb.ingress.kubernetes.io/load-balancer-name: om-eks-pdf-dev
+      alb.ingress.kubernetes.io/tags: project=om-eks-learning,app=pdf-uploader,environment=dev

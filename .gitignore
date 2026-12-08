@@ -7,6 +7,8 @@
 # - variable files may hold secrets / personal values
 *.tfvars
 crash.log
+# - saved plans (terraform plan -out tfplan) contain resolved values
+tfplan
 
 # Local backup of the old state file
 tfstate-old-backup/

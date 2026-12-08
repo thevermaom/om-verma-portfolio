@@ -8,73 +8,78 @@
 # ⚠️ "helm uninstall" does NOT delete the disk (PVC data-student-app-postgres-0): the data survives.
 #    Delete it by hand when you really want the data gone: kubectl delete pvc -n dev data-student-app-postgres-0
 # =====================================================================================================
+# the whole file is inside an "if": with postgres.enabled = false Helm outputs nothing for it
 {{- if .Values.postgres.enabled }}
-apiVersion: v1
-kind: Service
-metadata:
-  name: {{ include "student-app.dbHost" . }}                 # student-app-postgres
-  namespace: {{ .Release.Namespace }}
-  labels:
-    {{- include "student-app.labels" . | nindent 4 }}
-    app.kubernetes.io/component: postgres
-spec:
-  selector:
-    {{- include "student-app.dbSelectorLabels" . | nindent 4 }}   # only the Postgres pod
-  ports:
-    - name: postgres
-      port: {{ .Values.database.port }}
-      targetPort: postgres
+# ---------- object 1: the Service = stable address "student-app-postgres:5432" ----------
+apiVersion: v1                                               # core Kubernetes API (Services live here)
+kind: Service                                                # stable name + port in front of the DB pod
+metadata:                                                    # name card
+  name: {{ include "student-app.dbHost" . }}                 # → student-app-postgres (= DB_HOST the app connects to)
+  namespace: {{ .Release.Namespace }}                        # → dev or prod
+  labels:                                                    # tags on the Service
+    {{- include "student-app.labels" . | nindent 4 }}        # name, instance, version, managed-by, chart
+    app.kubernetes.io/component: postgres                    # this is the DATABASE part
+spec:                                                        # what the Service does
+  selector:                                                  # send traffic to pods with ALL these labels:
+    {{- include "student-app.dbSelectorLabels" . | nindent 4 }}   # only the Postgres pod (component: postgres)
+  ports:                                                     # the port list
+    - name: postgres                                         # name of this port
+      port: {{ .Values.database.port }}                      # 5432 = the port the app calls
+      targetPort: postgres                                   # → the container port NAMED "postgres" below (5432)
+# "---" = end of object 1, start of object 2 (several objects in one file)
 ---
-apiVersion: apps/v1
-kind: StatefulSet                                            # fixed pod name + its own disk that survives restarts
-metadata:
-  name: {{ include "student-app.dbHost" . }}
-  namespace: {{ .Release.Namespace }}
-  labels:
-    {{- include "student-app.labels" . | nindent 4 }}
-    app.kubernetes.io/component: postgres
-spec:
-  serviceName: {{ include "student-app.dbHost" . }}
+# ---------- object 2: the StatefulSet = the database pod + its own disk ----------
+apiVersion: apps/v1                                          # API group + version that knows "StatefulSet"
+kind: StatefulSet                                            # like a Deployment, but: fixed pod name + its own disk that survives restarts
+metadata:                                                    # name card
+  name: {{ include "student-app.dbHost" . }}                 # → student-app-postgres
+  namespace: {{ .Release.Namespace }}                        # → dev or prod
+  labels:                                                    # tags on the StatefulSet
+    {{- include "student-app.labels" . | nindent 4 }}        # name, instance, version, managed-by, chart
+    app.kubernetes.io/component: postgres                    # DATABASE part
+spec:                                                        # what the StatefulSet should do
+  serviceName: {{ include "student-app.dbHost" . }}          # the Service above (gives the pod a stable DNS name)
   replicas: 1                                                # one database (no replication in this lab)
-  selector:
-    matchLabels:
-      {{- include "student-app.dbSelectorLabels" . | nindent 6 }}
-  template:
-    metadata:
-      labels:
-        {{- include "student-app.dbSelectorLabels" . | nindent 8 }}
-    spec:
-      containers:
-        - name: postgres
-          image: {{ .Values.postgres.image }}
-          ports:
-            - name: postgres
-              containerPort: 5432
-          env:                                               # read by the postgres image on its FIRST start only
-            - name: POSTGRES_DB
-              valueFrom: { configMapKeyRef: { name: {{ .Values.database.configMapName }}, key: DB_NAME } }
-            - name: POSTGRES_USER
-              valueFrom: { configMapKeyRef: { name: {{ .Values.database.configMapName }}, key: DB_USER } }
-            - name: POSTGRES_PASSWORD                        # from AWS Secrets Manager (via External Secrets)
-              valueFrom: { secretKeyRef: { name: {{ .Values.database.secretName }}, key: DB_PASSWORD } }
-            - name: PGDATA                                   # sub-folder: a new EBS disk has "lost+found" at its top
-              value: /var/lib/postgresql/data/pgdata
-          volumeMounts:
-            - name: data
-              mountPath: /var/lib/postgresql/data
-          readinessProbe:                                    # "can postgres accept connections?"
-            exec:
-              command: ["sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
-            periodSeconds: 5
-          resources:
-            {{- toYaml .Values.postgres.resources | nindent 12 }}
-  volumeClaimTemplates:                                      # → PVC data-<release>-postgres-0 → AWS EBS disk
-    - metadata:
-        name: data
-      spec:
-        accessModes: ["ReadWriteOnce"]
-        storageClassName: {{ .Values.postgres.storageClassName }}
-        resources:
-          requests:
-            storage: {{ .Values.postgres.storage }}
+  selector:                                                  # how the StatefulSet finds ITS pod
+    matchLabels:                                             # the pod must carry ALL these labels
+      {{- include "student-app.dbSelectorLabels" . | nindent 6 }}   # name + instance + component: postgres
+  template:                                                  # blueprint for the pod
+    metadata:                                                # the pod's name card
+      labels:                                                # labels the pod gets (must match the selector)
+        {{- include "student-app.dbSelectorLabels" . | nindent 8 }}  # same 3 labels
+    spec:                                                    # what runs in the pod
+      containers:                                            # the container list
+        - name: postgres                                     # container name
+          image: {{ .Values.postgres.image }}                # postgres:16-alpine
+          ports:                                             # ports it listens on
+            - name: postgres                                 # a NAME for the port (the Service uses it)
+              containerPort: 5432                            # the standard Postgres port
+          env:                                               # env variables – read by the postgres image on its FIRST start only
+            - name: POSTGRES_DB                              # database to create…
+              valueFrom: { configMapKeyRef: { name: {{ .Values.database.configMapName }}, key: DB_NAME } }   # …= DB_NAME from db-config
+            - name: POSTGRES_USER                            # user to create…
+              valueFrom: { configMapKeyRef: { name: {{ .Values.database.configMapName }}, key: DB_USER } }   # …= DB_USER from db-config
+            - name: POSTGRES_PASSWORD                        # that user's password…
+              valueFrom: { secretKeyRef: { name: {{ .Values.database.secretName }}, key: DB_PASSWORD } }     # …from db-secret (AWS Secrets Manager via External Secrets)
+            - name: PGDATA                                   # where Postgres keeps its files: a SUB-folder,
+              value: /var/lib/postgresql/data/pgdata         # because a new EBS disk has "lost+found" at its top
+          volumeMounts:                                      # put a disk inside the container
+            - name: data                                     # the disk named "data" (volumeClaimTemplates below)
+              mountPath: /var/lib/postgresql/data            # appears at this folder
+          readinessProbe:                                    # "can postgres accept connections?" – before that, no traffic
+            exec:                                            # by running a command inside the container:
+              command: ["sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]   # pg_isready exits 0 when the DB is ready
+            periodSeconds: 5                                 # check every 5 s
+          resources:                                         # CPU / memory of the database
+            {{- toYaml .Values.postgres.resources | nindent 12 }}   # copies postgres.resources from values.yaml
+  volumeClaimTemplates:                                      # "make ONE disk per pod" → PVC data-<release>-postgres-0 → AWS EBS disk
+    - metadata:                                              # name card of the disk claim
+        name: data                                           # name "data" (used by volumeMounts above)
+      spec:                                                  # what kind of disk
+        accessModes: ["ReadWriteOnce"]                       # one node at a time may use it (how EBS works)
+        storageClassName: {{ .Values.postgres.storageClassName }}   # gp3 (kubernates/eks/storageclass-gp3.yaml)
+        resources:                                           # how big
+          requests:                                          # ask for…
+            storage: {{ .Values.postgres.storage }}          # …1Gi in dev, 2Gi in prod
+# end of the "if" at the top
 {{- end }}

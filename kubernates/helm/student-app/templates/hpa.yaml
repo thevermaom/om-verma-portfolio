@@ -1,27 +1,30 @@
 # =====================================================================================================
-# templates/hpa.yaml – HorizontalPodAutoscaler. Created ONLY when autoscaling.enabled = true.
-# (the whole file is inside an "if" → with false, Helm outputs nothing for it)
+# templates/hpa.yaml – HorizontalPodAutoscaler. Created ONLY when autoscaling.enabled = true (prod.yaml).
+# It watches the web pods' CPU and adds / removes pods between minReplicas and maxReplicas.
+# Needs metrics-server in the cluster (it measures the CPU).
 # =====================================================================================================
+# the whole file is inside an "if": with autoscaling.enabled = false Helm outputs nothing for it
 {{- if .Values.autoscaling.enabled }}
-apiVersion: autoscaling/v2
-kind: HorizontalPodAutoscaler
-metadata:
-  name: {{ include "student-app.fullname" . }}
-  namespace: {{ .Release.Namespace }}
-  labels:
-    {{- include "student-app.labels" . | nindent 4 }}
-spec:
-  scaleTargetRef:                                  # WHAT to scale: our Deployment
-    apiVersion: apps/v1
-    kind: Deployment
-    name: {{ include "student-app.fullname" . }}
-  minReplicas: {{ .Values.autoscaling.minReplicas }}
-  maxReplicas: {{ .Values.autoscaling.maxReplicas }}
-  metrics:
-    - type: Resource
-      resource:
-        name: cpu
-        target:
-          type: Utilization
-          averageUtilization: {{ .Values.autoscaling.targetCPUUtilizationPercentage }}
+apiVersion: autoscaling/v2                          # v2 = the HPA version that supports CPU %, memory, custom metrics
+kind: HorizontalPodAutoscaler                       # "HPA": changes the number of pods automatically
+metadata:                                           # name card
+  name: {{ include "student-app.fullname" . }}      # → student-app (same name as the Deployment it scales)
+  namespace: {{ .Release.Namespace }}               # → prod
+  labels:                                           # tags on the HPA
+    {{- include "student-app.labels" . | nindent 4 }}   # name, instance, version, managed-by, chart
+spec:                                               # what the HPA does
+  scaleTargetRef:                                   # WHAT to scale:
+    apiVersion: apps/v1                             #   an object of API apps/v1…
+    kind: Deployment                                #   …of kind Deployment…
+    name: {{ include "student-app.fullname" . }}    #   …named student-app (the web pods)
+  minReplicas: {{ .Values.autoscaling.minReplicas }}    # never fewer than 2 pods
+  maxReplicas: {{ .Values.autoscaling.maxReplicas }}    # never more than 4 pods
+  metrics:                                          # WHEN to scale (the list of measurements to watch)
+    - type: Resource                                # a built-in resource of the pods…
+      resource:                                     # …namely:
+        name: cpu                                   # CPU
+        target:                                     # the goal:
+          type: Utilization                         # measured as % of the pod's CPU REQUEST (resources.requests.cpu)
+          averageUtilization: {{ .Values.autoscaling.targetCPUUtilizationPercentage }}   # 60 → above 60% average → add pods
+# end of the "if" at the top
 {{- end }}

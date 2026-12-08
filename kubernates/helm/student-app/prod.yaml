@@ -22,6 +22,12 @@ autoscaling:
   maxReplicas: 4
   targetCPUUtilizationPercentage: 60
 
+pdfUploader:
+  enabled: false                   # PDF uploader runs in DEV only (the task needs one environment).
+                                   # To add prod: Terraform var.environments = ["dev", "prod"] → apply → then set here
+                                   #   enabled: true, roleArn: …om-eks-pdf-uploader-prod, s3.bucket: omverma-pdf-uploads-prod-…,
+                                   #   ingress.annotations load-balancer-name: om-eks-pdf-prod (see dev.yaml)
+
 resources:
   requests:
     cpu: 100m                      # more reserved CPU than dev

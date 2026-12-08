@@ -1,0 +1,255 @@
+"""
+PDF uploader – a small Flask app that uploads PDF files to an S3 bucket.
+
+How does it get AWS permission WITHOUT any keys?  IRSA (IAM Roles for Service Accounts):
+  1. Terraform (terraform/eks-s3-upload) made IAM role "om-eks-pdf-uploader". Its trust policy says:
+     "only the Kubernetes ServiceAccount dev/pdf-uploader of cluster om-eks may become me".
+  2. The Helm chart (kubernates/helm/pdf-uploader) makes that ServiceAccount with the annotation
+     eks.amazonaws.com/role-arn: <role ARN>, and the Deployment runs the pods as that ServiceAccount.
+  3. EKS then puts two env variables + a signed token file into every pod:
+       AWS_ROLE_ARN=arn:aws:iam::...:role/om-eks-pdf-uploader
+       AWS_WEB_IDENTITY_TOKEN_FILE=/var/run/secrets/eks.amazonaws.com/serviceaccount/token
+  4. boto3 sees them and calls sts:AssumeRoleWithWebIdentity BY ITSELF → temporary keys (~1 h, auto-renewed).
+So the code below just says boto3.client("s3") – no access key anywhere.
+
+Endpoints:
+  GET  /            web page: upload form + list of uploaded PDFs
+  POST /upload      upload a PDF (form field "file")   curl -F "file=@test.pdf" http://<alb>/upload
+  POST /simulate    the app MAKES a small PDF itself and uploads it (no file needed)  curl -X POST http://<alb>/simulate
+  GET  /files       JSON list of the uploaded PDFs
+  GET  /download    ?key=uploads/... → redirect to a presigned S3 link (valid 5 min)
+  GET  /whoami      which AWS identity the pod has (proves IRSA works: shows the assumed role)
+  GET  /healthz     200 OK – for the Kubernetes probe and the ALB health check (does NOT call AWS)
+"""
+
+import datetime
+import logging
+import os
+import re
+import uuid
+
+import boto3
+from botocore.exceptions import BotoCoreError, ClientError
+from flask import Flask, jsonify, redirect, render_template_string, request, url_for
+
+# ---------- settings (env variables set by the Helm chart, values.yaml → deployment.yaml) ----------
+BUCKET = os.environ["S3_BUCKET"]                        # e.g. omverma-pdf-uploads-430013478045 (required)
+PREFIX = os.environ.get("S3_PREFIX", "uploads/")        # the IAM policy only allows this "folder"
+REGION = os.environ.get("AWS_REGION", "ap-south-1")
+MAX_MB = int(os.environ.get("MAX_UPLOAD_MB", "10"))     # bigger files → 413 error
+
+# one line per event on stderr → kubectl logs → Alloy → Loki → Grafana (kubernates/logging/)
+# pid = which gunicorn worker wrote the line (2 workers → the startup check below appears twice)
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [pid %(process)d] %(message)s")
+log = logging.getLogger("pdf-uploader")
+
+app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = MAX_MB * 1024 * 1024  # Flask rejects bigger requests itself
+
+# One client per process. Credentials come from the IRSA token (see the top of this file).
+s3 = boto3.client("s3", region_name=REGION)
+sts = boto3.client("sts", region_name=REGION)
+
+SELFCHECK_DIR = f"{PREFIX}_selfcheck/"   # marker objects of the startup check (hidden from the file list)
+
+
+def s3_self_check() -> None:
+    """At startup, prove in the LOGS that this pod can use the bucket – before any user uploads.
+
+    Does the same 3 things the app needs, with the IRSA role (no keys):
+      list uploads/  (s3:ListBucket)  ·  put a marker  (s3:PutObject)  ·  head it  (s3:GetObject)
+    Log lines to look for (kubectl logs, or Grafana → "S3 access check"):
+      INFO  S3 access check OK: identity=arn:aws:sts::…:assumed-role/om-eks-pdf-uploader-dev/… …
+      ERROR S3 access check FAILED at <step>: … AccessDenied …
+    A failure does NOT stop the app (S3 may come back); /whoami and the upload errors tell the rest.
+    """
+    step = "sts:GetCallerIdentity"
+    try:
+        arn = sts.get_caller_identity()["Arn"]
+        step = "s3:ListBucket"
+        s3.list_objects_v2(Bucket=BUCKET, Prefix=PREFIX, MaxKeys=1)
+        step = "s3:PutObject"
+        key = f"{SELFCHECK_DIR}{os.environ.get('HOSTNAME', 'local')}.txt"   # one marker per pod, overwritten
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+        s3.put_object(Bucket=BUCKET, Key=key, Body=f"self-check {now}\n".encode(), ContentType="text/plain")
+        step = "s3:GetObject (head)"
+        head = s3.head_object(Bucket=BUCKET, Key=key)
+        log.info("S3 access check OK: identity=%s bucket=%s list=ok put=ok head=ok key=%s sse=%s",
+                 arn, BUCKET, key, head.get("ServerSideEncryption"))
+    except (ClientError, BotoCoreError) as e:
+        log.error("S3 access check FAILED at %s: bucket=%s role=%s error=%s",
+                  step, BUCKET, os.environ.get("AWS_ROLE_ARN"), e)
+
+
+s3_self_check()   # runs once per gunicorn worker when it loads app.py
+
+
+def safe_name(name: str) -> str:
+    """Keep only harmless characters of the original file name (no paths, no spaces)."""
+    name = os.path.basename(name or "file.pdf")
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", name)[:100]
+    return name if name.lower().endswith(".pdf") else name + ".pdf"
+
+
+def put_pdf(data: bytes, filename: str, source: str) -> dict:
+    """Upload PDF bytes to s3://BUCKET/uploads/YYYY/MM/DD/<uuid>-<name>.pdf and return the details."""
+    now = datetime.datetime.now(datetime.timezone.utc)
+    key = f"{PREFIX}{now:%Y/%m/%d}/{uuid.uuid4().hex[:8]}-{safe_name(filename)}"
+    s3.put_object(
+        Bucket=BUCKET,
+        Key=key,
+        Body=data,
+        ContentType="application/pdf",
+        Metadata={"source": source, "original-name": safe_name(filename)},  # shown in the S3 console
+    )
+    log.info("uploaded s3://%s/%s (%d bytes, %s)", BUCKET, key, len(data), source)
+    return {"bucket": BUCKET, "key": key, "size_bytes": len(data), "uri": f"s3://{BUCKET}/{key}"}
+
+
+def make_sample_pdf(text: str) -> bytes:
+    """Build a tiny valid one-page PDF by hand (no extra library needed)."""
+    text = text.replace("\\", "").replace("(", "").replace(")", "")[:80]
+    stream = f"BT /F1 18 Tf 72 720 Td ({text}) Tj ET".encode()
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+        b"/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    out = b"%PDF-1.4\n"
+    offsets = []
+    for i, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj\n".encode() + body + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
+    out += b"".join(f"{o:010d} 00000 n \n".encode() for o in offsets)
+    out += f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    return out
+
+
+def wants_html() -> bool:
+    """Browser form → show the web page again. curl / scripts → JSON."""
+    return request.accept_mimetypes.best == "text/html"
+
+
+def list_pdfs(limit: int = 50) -> list:
+    resp = s3.list_objects_v2(Bucket=BUCKET, Prefix=PREFIX, MaxKeys=1000)
+    items = [o for o in resp.get("Contents", []) if not o["Key"].startswith(SELFCHECK_DIR)]
+    items = sorted(items, key=lambda o: o["LastModified"], reverse=True)[:limit]
+    return [
+        {"key": o["Key"], "size_bytes": o["Size"], "last_modified": o["LastModified"].isoformat()}
+        for o in items
+    ]
+
+
+# ---------- routes ----------
+@app.get("/healthz")
+def healthz():
+    return "ok", 200
+
+
+@app.get("/whoami")
+def whoami():
+    ident = sts.get_caller_identity()
+    return jsonify(
+        account=ident["Account"],
+        arn=ident["Arn"],                                # …:assumed-role/om-eks-pdf-uploader/botocore-session-…
+        role_from_env=os.environ.get("AWS_ROLE_ARN"),     # injected by EKS because of the ServiceAccount annotation
+        bucket=BUCKET,
+    )
+
+
+@app.post("/upload")
+def upload():
+    f = request.files.get("file")
+    if f is None or f.filename == "":
+        return jsonify(error="send a PDF in the form field 'file'"), 400
+    data = f.read()
+    if not data.startswith(b"%PDF-"):                     # check the content, not just the name
+        return jsonify(error="not a PDF (file must start with %PDF-)"), 415
+    result = put_pdf(data, f.filename, source="upload")
+    if wants_html():
+        return redirect(url_for("index", uploaded=result["key"]))
+    return jsonify(result), 201
+
+
+@app.post("/simulate")
+def simulate():
+    """Simulate a user upload: generate a PDF in memory and send it to S3."""
+    count = max(1, min(int(request.args.get("count", 1)), 20))
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    results = [
+        put_pdf(make_sample_pdf(f"Simulated upload {i + 1}/{count} at {now}"),
+                f"simulated-{i + 1}.pdf", source="simulate")
+        for i in range(count)
+    ]
+    if wants_html():
+        return redirect(url_for("index", uploaded=results[-1]["key"]))
+    return jsonify(uploaded=results), 201
+
+
+@app.get("/files")
+def files():
+    return jsonify(bucket=BUCKET, prefix=PREFIX, files=list_pdfs())
+
+
+@app.get("/download")
+def download():
+    key = request.args.get("key", "")
+    if not key.startswith(PREFIX):
+        return jsonify(error=f"key must start with {PREFIX}"), 400
+    url = s3.generate_presigned_url("get_object", Params={"Bucket": BUCKET, "Key": key}, ExpiresIn=300)
+    return redirect(url)
+
+
+@app.errorhandler(413)
+def too_big(_):
+    return jsonify(error=f"file larger than {MAX_MB} MB"), 413
+
+
+@app.errorhandler(ClientError)
+@app.errorhandler(BotoCoreError)
+def aws_error(e):
+    log.exception("AWS call failed")
+    return jsonify(error="AWS call failed", detail=str(e)), 502
+
+
+PAGE = """<!doctype html>
+<html><head><meta charset="utf-8"><title>PDF uploader</title>
+<style>
+ body{font-family:system-ui,sans-serif;max-width:860px;margin:40px auto;padding:0 16px;color:#222}
+ form{margin:12px 0;padding:16px;border:1px solid #ddd;border-radius:8px}
+ table{border-collapse:collapse;width:100%} td,th{padding:6px 8px;border-bottom:1px solid #eee;text-align:left;font-size:14px}
+ .ok{background:#e8f6ec;padding:8px 12px;border-radius:6px} code{background:#f3f3f3;padding:1px 4px;border-radius:4px}
+</style></head><body>
+<h1>PDF uploader → S3</h1>
+<p>Bucket <code>{{ bucket }}</code> · pod <code>{{ pod }}</code> · access through IAM role <code>{{ role }}</code></p>
+{% if uploaded %}<p class="ok">Uploaded <code>{{ uploaded }}</code></p>{% endif %}
+<form action="/upload" method="post" enctype="multipart/form-data">
+  <b>Upload a PDF</b> (max {{ max_mb }} MB)<br><br>
+  <input type="file" name="file" accept="application/pdf" required> <button>Upload</button>
+</form>
+<form action="/simulate" method="post"><b>Simulate</b>: the app makes a sample PDF and uploads it
+  <button>Simulate upload</button></form>
+<h2>Latest uploads</h2>
+<table><tr><th>Key</th><th>Size</th><th>Uploaded (UTC)</th></tr>
+{% for f in files %}<tr><td><a href="/download?key={{ f.key|urlencode }}">{{ f.key }}</a></td>
+<td>{{ f.size_bytes }} B</td><td>{{ f.last_modified[:19] }}</td></tr>
+{% else %}<tr><td colspan="3">No PDFs yet</td></tr>{% endfor %}
+</table></body></html>"""
+
+
+@app.get("/")
+def index():
+    return render_template_string(
+        PAGE,
+        bucket=BUCKET,
+        pod=os.environ.get("HOSTNAME", "?"),
+        role=(os.environ.get("AWS_ROLE_ARN") or "none (no IRSA!)").split("/")[-1],
+        uploaded=request.args.get("uploaded"),
+        files=list_pdfs(),
+        max_mb=MAX_MB,
+    )

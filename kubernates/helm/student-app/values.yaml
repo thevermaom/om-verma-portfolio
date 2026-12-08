@@ -108,3 +108,38 @@ ingress:
     alb.ingress.kubernetes.io/inbound-cidrs: 223.233.75.24/32    # only MY IP
     alb.ingress.kubernetes.io/load-balancer-name: om-eks-student-helm
     alb.ingress.kubernetes.io/tags: project=om-eks-learning
+
+# ---------- PDF uploader (OFF by default, ON in dev.yaml and prod.yaml) ----------
+# ON → templates/pdf-uploader.yaml makes ServiceAccount + Deployment + Service + Ingress (ALB) "<release>-pdf-uploader".
+# The pods upload PDFs to S3 with an IAM role (IRSA) – no AWS keys. The role + bucket are made PER ENVIRONMENT by
+# Terraform (terraform/eks-s3-upload), so roleArn and s3.bucket are set in dev.yaml / prod.yaml.
+# App code: kubernates/pdf-uploader/ · walkthrough: kubernates/pdf-uploader/README.md
+pdfUploader:
+  enabled: false
+  replicaCount: 1
+  image:
+    repository: 430013478045.dkr.ecr.ap-south-1.amazonaws.com/pdf-uploader   # terraform output ecr_repository_url
+    tag: ""                        # empty = the SAME tag as the web app (image.tag) – the pipeline builds both images
+  containerPort: 8000
+  roleArn: ""                      # per environment (dev.yaml / prod.yaml) – terraform output role_arns
+  s3:
+    bucket: ""                     # per environment (dev.yaml / prod.yaml) – terraform output bucket_names
+    prefix: uploads/               # the IAM policy only allows this folder (terraform var.upload_prefix)
+    region: ap-south-1
+  maxUploadMB: 10                  # bigger files get HTTP 413
+  resources:
+    requests: { cpu: 50m, memory: 96Mi }
+    limits: { memory: 256Mi }
+  # ⚠️ ON = a NEW internet-facing ALB per environment (~$0.6/day each). Name set in dev.yaml / prod.yaml.
+  ingress:
+    enabled: true
+    className: alb
+    host: ""                       # empty = use the ALB's own DNS name (…elb.amazonaws.com)
+    annotations:                   # dev.yaml / prod.yaml ADD load-balancer-name (Helm merges the two maps)
+      alb.ingress.kubernetes.io/scheme: internet-facing
+      alb.ingress.kubernetes.io/target-type: ip
+      alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}]'
+      alb.ingress.kubernetes.io/healthcheck-path: /healthz
+      alb.ingress.kubernetes.io/inbound-cidrs: 223.233.65.40/32      # only MY IP (checked 8 Dec 2026)
+      alb.ingress.kubernetes.io/target-group-attributes: deregistration_delay.timeout_seconds=30
+      alb.ingress.kubernetes.io/tags: project=om-eks-learning,app=pdf-uploader

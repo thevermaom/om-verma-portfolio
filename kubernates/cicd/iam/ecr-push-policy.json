@@ -8,7 +8,7 @@
       "Resource": "*"
     },
     {
-      "Sid": "PushOnlyToStudentApp",
+      "Sid": "PushOnlyToStudentAppAndPdfUploader",
       "Effect": "Allow",
       "Action": [
         "ecr:BatchCheckLayerAvailability",
@@ -20,7 +20,10 @@
         "ecr:GetDownloadUrlForLayer",
         "ecr:DescribeImages"
       ],
-      "Resource": "arn:aws:ecr:ap-south-1:430013478045:repository/student-app"
+      "Resource": [
+        "arn:aws:ecr:ap-south-1:430013478045:repository/student-app",
+        "arn:aws:ecr:ap-south-1:430013478045:repository/pdf-uploader"
+      ]
     }
   ]
 }

@@ -1,0 +1,161 @@
+# =====================================================================================================
+# templates/pdf-uploader.yaml – the PDF upload service. Created ONLY when pdfUploader.enabled = true
+# (dev.yaml turns it on; prod.yaml keeps it off). App code: kubernates/pdf-uploader/ · AWS side: terraform/eks-s3-upload/
+#
+#   Internet (my IP) ──► ALB om-eks-pdf-dev (Ingress) ──► Service ──► pods (ServiceAccount <release>-pdf-uploader)
+#                                                                        │ IRSA: assume role om-eks-pdf-uploader-dev
+#                                                                        ▼
+#                                                     S3 omverma-pdf-uploads-dev-430013478045/uploads/
+#
+# 4 objects: ServiceAccount (the IAM link) · Deployment · Service · Ingress (the public endpoint = an AWS ALB)
+# =====================================================================================================
+# the whole file is inside an "if": with pdfUploader.enabled = false Helm outputs nothing for it
+{{- if .Values.pdfUploader.enabled }}
+# "$p" = a short name for the pdfUploader settings, so the lines below stay readable
+{{- $p := .Values.pdfUploader }}
+# ---------- object 1: ServiceAccount – THE IRSA LINK between Kubernetes and AWS IAM ----------
+# The role's trust policy (terraform/eks-s3-upload/iam.tf) only accepts
+#   system:serviceaccount:<this namespace>:<this name>   → so ONLY pods using this ServiceAccount can become the role
+apiVersion: v1                                              # core Kubernetes API (ServiceAccounts live here)
+kind: ServiceAccount                                        # an identity for pods (like a user account, but for programs)
+metadata:                                                   # name card
+  name: {{ include "student-app.pdfName" . }}               # → student-app-pdf-uploader (must match Terraform var.service_account)
+  namespace: {{ .Release.Namespace }}                       # → dev (must be in Terraform var.environments)
+  labels:                                                   # tags on the ServiceAccount
+    {{- include "student-app.labels" . | nindent 4 }}       # name, instance, version, managed-by, chart
+    app.kubernetes.io/component: pdf-uploader               # this is the PDF UPLOADER part
+  annotations:                                              # extra settings read by EKS
+    # which IAM role pods of this ServiceAccount may become; "required" stops the install if it is empty
+    eks.amazonaws.com/role-arn: {{ required "pdfUploader.roleArn is required (terraform output role_arns)" $p.roleArn | quote }}
+    eks.amazonaws.com/sts-regional-endpoints: "true"        # ask STS in ap-south-1 (Mumbai), not the global endpoint
+# "---" = end of object 1, start of object 2
+---
+# ---------- object 2: Deployment – the uploader pods ----------
+apiVersion: apps/v1                                         # API group + version that knows "Deployment"
+kind: Deployment                                            # keeps N identical pods running
+metadata:                                                   # name card
+  name: {{ include "student-app.pdfName" . }}               # → student-app-pdf-uploader
+  namespace: {{ .Release.Namespace }}                       # → dev
+  labels:                                                   # tags on the Deployment
+    {{- include "student-app.labels" . | nindent 4 }}       # name, instance, version, managed-by, chart
+    app.kubernetes.io/component: pdf-uploader               # PDF UPLOADER part
+spec:                                                       # what the Deployment should do
+  replicas: {{ $p.replicaCount }}                           # number of uploader pods (dev: 1)
+  strategy:                                                 # how to replace pods on an upgrade
+    type: RollingUpdate                                     # a few at a time
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }       # start 1 new pod first, never go below the wanted number → zero downtime
+  revisionHistoryLimit: 5                                   # keep 5 old ReplicaSets (for rollback)
+  selector:                                                 # how the Deployment finds ITS pods
+    matchLabels:                                            # pods must carry ALL these labels
+      {{- include "student-app.pdfSelectorLabels" . | nindent 6 }}   # name + instance + component: pdf-uploader
+  template:                                                 # blueprint for every pod
+    metadata:                                               # the pod's name card
+      labels:                                               # labels each pod gets (must match the selector)
+        {{- include "student-app.pdfSelectorLabels" . | nindent 8 }}  # same 3 labels
+      annotations:                                          # notes on the pod; a change here rolls out new pods
+        student-app/image-tag: {{ include "student-app.pdfImageTag" . | quote }}   # which image tag made this pod
+        # the role ARN: if it changes → new pods (EKS injects the role env + token only when a pod is CREATED)
+        student-app/role-arn: {{ $p.roleArn | quote }}
+    spec:                                                   # what runs inside the pod
+      serviceAccountName: {{ include "student-app.pdfName" . }}   # ← THIS gives the pods the IAM role (object 1)
+      terminationGracePeriodSeconds: 45                     # 45 s to finish uploads after "stop"
+      securityContext:                                      # security settings for the whole pod
+        runAsNonRoot: true                                  # refuse to start if the image would run as root
+        runAsUser: 10001                                    # run as user 10001 = appuser from kubernates/pdf-uploader/Dockerfile
+        fsGroup: 10001                                      # mounted files (like the IRSA token) are readable by that user
+        seccompProfile: { type: RuntimeDefault }            # block dangerous Linux system calls (standard filter)
+      containers:                                           # the container list
+        - name: pdf-uploader                                # container name
+          image: "{{ $p.image.repository }}:{{ include "student-app.pdfImageTag" . }}"   # …/pdf-uploader:helm-<sha7> (or 1.0)
+          imagePullPolicy: {{ .Values.image.pullPolicy }}   # IfNotPresent → download once per node
+          ports:                                            # ports it listens on
+            - name: http                                    # a NAME for the port (Service + probes use it)
+              containerPort: {{ $p.containerPort }}         # 8000 (gunicorn)
+          env:                                              # settings for app.py, as env variables
+            - name: S3_BUCKET                               # which bucket to upload to…
+              # …= the dev bucket from dev.yaml; "required" stops the install if it is empty
+              value: {{ required "pdfUploader.s3.bucket is required (terraform output bucket_names)" $p.s3.bucket | quote }}
+            - name: S3_PREFIX                               # the "folder" inside the bucket…
+              value: {{ $p.s3.prefix | quote }}             # …uploads/ (the IAM policy allows ONLY this folder)
+            - name: AWS_REGION                              # AWS region for boto3…
+              value: {{ $p.s3.region | quote }}             # …ap-south-1
+            - name: MAX_UPLOAD_MB                           # biggest file allowed…
+              value: {{ $p.maxUploadMB | quote }}           # …10 MB (bigger → HTTP 413)
+            # NOT set here: AWS_ROLE_ARN + AWS_WEB_IDENTITY_TOKEN_FILE – EKS adds them because of the ServiceAccount
+          readinessProbe:                                   # "may this pod get traffic?"
+            httpGet: { path: /healthz, port: http }         # ask GET /healthz on port 8000
+            periodSeconds: 5                                # every 5 s
+          livenessProbe:                                    # "is the app still alive?" – if not, restart the container
+            httpGet: { path: /healthz, port: http }         # same address
+            initialDelaySeconds: 10                         # first check 10 s after start
+            periodSeconds: 20                               # then every 20 s
+          lifecycle:                                        # hooks around the container's life
+            preStop:                                        # when told to stop…
+              sleep: { seconds: {{ .Values.preStopSleepSeconds }} }   # …keep serving 15 s so the ALB stops sending traffic first
+          securityContext:                                  # security settings for this container
+            allowPrivilegeEscalation: false                 # the process can never gain more rights
+            readOnlyRootFilesystem: true                    # nobody can change files in the image
+            capabilities: { drop: ["ALL"] }                 # drop every special Linux right
+          volumeMounts:                                     # writable folders (the rest is read-only)
+            - name: tmp                                     # the "tmp" volume below…
+              mountPath: /tmp                               # …at /tmp (gunicorn needs a writable /tmp)
+          resources:                                        # CPU / memory of the uploader
+            {{- toYaml $p.resources | nindent 12 }}         # copies pdfUploader.resources from values.yaml
+      volumes:                                              # volumes the pod can mount
+        - name: tmp                                         # name "tmp"
+          emptyDir: {}                                      # an empty folder that lives as long as the pod
+# "---" = end of object 2, start of object 3
+---
+# ---------- object 3: Service – stable in-cluster address for the uploader pods ----------
+apiVersion: v1                                              # core Kubernetes API
+kind: Service                                               # stable name + port in front of the pods
+metadata:                                                   # name card
+  name: {{ include "student-app.pdfName" . }}               # → student-app-pdf-uploader
+  namespace: {{ .Release.Namespace }}                       # → dev
+  labels:                                                   # tags on the Service
+    {{- include "student-app.labels" . | nindent 4 }}       # name, instance, version, managed-by, chart
+    app.kubernetes.io/component: pdf-uploader               # PDF UPLOADER part
+spec:                                                       # what the Service does
+  type: ClusterIP                                           # internal only – the public door is the Ingress below
+  selector:                                                 # send traffic to pods with ALL these labels:
+    {{- include "student-app.pdfSelectorLabels" . | nindent 4 }}   # uploader pods only (not web, not Postgres)
+  ports:                                                    # the port list
+    - name: http                                            # port name (the Ingress points to it by name)
+      port: 80                                              # the port callers use
+      targetPort: http                                      # → the container port named "http" (8000)
+# the Ingress is made ONLY when pdfUploader.ingress.enabled = true
+{{- if $p.ingress.enabled }}
+# "---" = end of object 3, start of object 4
+---
+# ---------- object 4: Ingress – the PUBLIC endpoint: the AWS Load Balancer Controller builds an ALB from it ----------
+# ⚠️ ~$0.6/day while it exists. ALB name = load-balancer-name annotation (dev.yaml: om-eks-pdf-dev)
+apiVersion: networking.k8s.io/v1                            # API group + version that knows "Ingress"
+kind: Ingress                                               # routing rules from outside into a Service
+metadata:                                                   # name card
+  name: {{ include "student-app.pdfName" . }}               # → student-app-pdf-uploader
+  namespace: {{ .Release.Namespace }}                       # → dev
+  labels:                                                   # tags on the Ingress
+    {{- include "student-app.labels" . | nindent 4 }}       # name, instance, version, managed-by, chart
+    app.kubernetes.io/component: pdf-uploader               # PDF UPLOADER part
+  annotations:                                              # how the AWS Load Balancer Controller should build the ALB
+    {{- toYaml $p.ingress.annotations | nindent 4 }}        # values.yaml + dev.yaml merged: internet-facing, target-type ip, my IP only, name…
+spec:                                                       # the routing rules
+  ingressClassName: {{ $p.ingress.className }}              # alb → handled by the AWS Load Balancer Controller
+  rules:                                                    # list of rules
+    - http:                                                 # one rule; no host → answers on the ALB's own DNS name
+        paths:                                              # list of paths
+          - path: /                                         # everything starting with "/"…
+            pathType: Prefix                                # …"/" and everything below it
+            backend:                                        # …goes to:
+              service:                                      # a Service
+                name: {{ include "student-app.pdfName" . }} # named student-app-pdf-uploader (object 3)
+                port:                                       # on its port…
+                  name: http                                # …named "http" (80)
+      # the host line is added ONLY when pdfUploader.ingress.host is not empty
+      {{- with $p.ingress.host }}
+      host: {{ . | quote }}                                 # e.g. pdf-dev.omverma.trade (ExternalDNS makes the DNS record)
+      {{- end }}
+# end of "if ingress.enabled"
+{{- end }}
+# end of "if pdfUploader.enabled" at the top
+{{- end }}

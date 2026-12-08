@@ -18,6 +18,7 @@ One chart (`student-app/`), two small settings files, one pipeline
 | Web pods | 1 | 2–4 (HPA at 60% CPU) |
 | Database | own Postgres `student-app-postgres`, 1 GiB EBS | own Postgres `student-app-postgres`, 2 GiB EBS |
 | DB password | AWS `om-eks/student-app/db-dev` | AWS `om-eks/student-app/db-prod` |
+| PDF uploader | ✓ 1 pod, ALB `om-eks-pdf-dev`, role `om-eks-pdf-uploader-dev`, bucket `omverma-pdf-uploads-dev-430013478045` | off (`pdfUploader.enabled: false`) |
 
 The original kubectl setup in namespace `om` (Deployment `web`, pipeline `student-app-ci.yml`) is untouched.
 
@@ -49,10 +50,11 @@ kubernates/helm/
 └── student-app/                        THE CHART
     ├── Chart.yaml                      name, chart version, appVersion
     ├── values.yaml                     ALL default settings
-    ├── dev.yaml                        dev differences: 1 pod, own Postgres
-    ├── prod.yaml                       prod differences: HPA 2–4, more CPU, own Postgres 2 GiB
+    ├── dev.yaml                        dev differences: 1 pod, own Postgres, PDF uploader ON → dev role + bucket
+    ├── prod.yaml                       prod differences: HPA 2–4, more CPU, own Postgres 2 GiB, PDF uploader OFF
     └── templates/
-        ├── _helpers.tpl                names + labels (web pods: component=web, DB pod: component=postgres)
+        ├── _helpers.tpl                names + labels (component = web / postgres / pdf-uploader)
+        ├── pdf-uploader.yaml           ServiceAccount (IRSA) + Deployment + Service + Ingress (ALB) – if pdfUploader.enabled
         ├── deployment.yaml             web pods (wait-for-db, envFrom db-config + db-secret, probe, preStop)
         ├── service.yaml                student-app:80 → web pods :8000
         ├── db-configmap.yaml           db-config (DB_HOST, DB_NAME …) – if database.createConfigMap
@@ -60,6 +62,11 @@ kubernates/helm/
         ├── hpa.yaml                    if autoscaling.enabled (prod)
         └── ingress.yaml                if ingress.enabled (off: it would make a new ALB)
 ```
+
+**PDF uploader** (`pdfUploader:` in values.yaml, **on in dev only**): a 2nd image (`kubernates/pdf-uploader`) with a public
+upload endpoint on its own ALB. Its pods write to S3 through an IAM role for the ServiceAccount (IRSA). Role and bucket
+are made by Terraform (`terraform/eks-s3-upload`, `var.environments = ["dev"]`; add "prod" to get a separate prod role + bucket).
+The pipeline builds both images with the same `helm-<sha7>` tag. Walkthrough: [../pdf-uploader/README.md](../pdf-uploader/README.md).
 
 Why is the Secret not in the chart? The password must never be in Git. External Secrets copies it from
 AWS Secrets Manager into each namespace. The chart only **uses** `db-secret`.

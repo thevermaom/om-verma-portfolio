@@ -12,6 +12,7 @@
 #
 #   JOB 1 lint            helm lint with dev.yaml and prod.yaml, helm template (no AWS)
 #   JOB 2 build-and-push  OIDC login → docker build → ECR student-app:helm-<sha7>                  (CI)
+#                                                  + ECR pdf-uploader:helm-<sha7> (same tag)
 #   JOB 3 deploy          pick env from the branch → OIDC login →
 #                         helm upgrade --install student-app -n <env> -f <env>.yaml --set image.tag=… (CD)
 #                         --rollback-on-failure: pods not ready in 6 min → back to the last good revision
@@ -44,6 +45,7 @@ on:                                              # the list of events that start
     paths:                                       #   …and only if it changes one of these files:
       - "kubernates/helm/**"                     #     the chart, dev.yaml, prod.yaml, environments/
       - "kubernates/student-app/**"              #     the app code / Dockerfile
+      - "kubernates/pdf-uploader/**"             #     the PDF uploader code / Dockerfile
       - ".github/workflows/student-app-helm.yml" #     this workflow file
                                                  #   → only the lint job runs (the "if:" lines below skip the rest)
   push:                                          # EVENT 2: commits arrive on a branch (a direct push or a merged PR)…
@@ -51,6 +53,7 @@ on:                                              # the list of events that start
     paths:                                       #   …and only if one of these files changed:
       - "kubernates/helm/**"                     #     chart or dev.yaml / prod.yaml changed
       - "kubernates/student-app/**"              #     app code changed
+      - "kubernates/pdf-uploader/**"             #     PDF uploader code changed
       - ".github/workflows/student-app-helm.yml" #     this file changed
                                                  #   → lint + build + deploy (develop → dev, main → prod)
   workflow_dispatch:                             # EVENT 3: started BY HAND (Actions tab → Run workflow)
@@ -69,6 +72,7 @@ permissions:                     # as little as possible (everything not listed 
 env:                                              # available in every job: $NAME in bash, env.NAME in ${{ }}
   AWS_REGION: ap-south-1                          # Mumbai – where ECR and the EKS cluster are
   ECR_REPOSITORY: student-app                     # image repository name in ECR
+  PDF_ECR_REPOSITORY: pdf-uploader                # 2nd image: the PDF uploader (repo made by terraform/eks-s3-upload)
   EKS_CLUSTER: om-eks                             # the Kubernetes cluster name
   HELM_RELEASE: student-app                       # Helm release name (the same in dev and in prod)
   CHART_PATH: kubernates/helm/student-app         # the chart folder (dev.yaml + prod.yaml are inside it)
@@ -158,6 +162,18 @@ jobs:                                             # the 3 jobs. Each one starts 
           tags: ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ steps.tag.outputs.tag }}   # full image name
           cache-from: type=gha                    # reuse layers saved by earlier runs (faster)
           cache-to: type=gha,mode=max             # save all layers for the next run
+
+      # 2nd image, SAME tag: the chart uses image.tag for the PDF uploader too (pdfUploader.image.tag empty),
+      # so one "--set image.tag=helm-<sha7>" deploys matching versions of both
+      - name: Build and push the PDF uploader image
+        uses: docker/build-push-action@v6
+        with:
+          context: kubernates/pdf-uploader        # folder with its Dockerfile + app.py
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.ecr.outputs.registry }}/${{ env.PDF_ECR_REPOSITORY }}:${{ steps.tag.outputs.tag }}
+          cache-from: type=gha,scope=pdf-uploader # own cache "scope" so it does not overwrite the web app's cache
+          cache-to: type=gha,mode=max,scope=pdf-uploader
 
   # ═════════════════════════════ JOB 3: CD – helm upgrade into dev or prod ═════════════════════════════
   deploy:
@@ -257,5 +273,7 @@ jobs:                                             # the 3 jobs. Each one starts 
             helm history "$HELM_RELEASE" -n "$ENV" --max 5                            # last 5 revisions
             echo
             kubectl get pods,hpa -n "$ENV" -l app.kubernetes.io/instance="$HELM_RELEASE" -o wide   # pods + autoscaler
+            echo
+            kubectl get ingress -n "$ENV" -l app.kubernetes.io/component=pdf-uploader   # the PDF uploader's ALB address
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

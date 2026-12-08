@@ -1,28 +1,31 @@
 # =====================================================================================================
-# templates/ingress.yaml – public URL through an AWS ALB. Created ONLY when ingress.enabled = true.
-# ⚠️ creates a NEW ALB (~$0.6/day).
+# templates/ingress.yaml – public URL for the WEB app through an AWS ALB. Created ONLY when ingress.enabled = true.
+# ⚠️ the AWS Load Balancer Controller builds a NEW ALB for it (~$0.6/day) – OFF in dev and prod.
+# (The PDF uploader has its own Ingress in pdf-uploader.yaml.)
 # =====================================================================================================
+# the whole file is inside an "if": with ingress.enabled = false Helm outputs nothing for it
 {{- if .Values.ingress.enabled }}
-apiVersion: networking.k8s.io/v1
-kind: Ingress
-metadata:
-  name: {{ include "student-app.fullname" . }}
-  namespace: {{ .Release.Namespace }}
-  labels:
-    {{- include "student-app.labels" . | nindent 4 }}
-  annotations:
-    {{- toYaml .Values.ingress.annotations | nindent 4 }}   # ALB settings from values.yaml
-spec:
-  ingressClassName: {{ .Values.ingress.className }}
-  rules:
-    - host: {{ .Values.ingress.host | quote }}
-      http:
-        paths:
-          - path: /
-            pathType: Prefix
-            backend:
-              service:
-                name: {{ include "student-app.fullname" . }}
-                port:
-                  name: http
+apiVersion: networking.k8s.io/v1                    # API group + version that knows "Ingress"
+kind: Ingress                                       # rules: which host/path goes to which Service
+metadata:                                           # name card
+  name: {{ include "student-app.fullname" . }}      # → student-app
+  namespace: {{ .Release.Namespace }}               # → dev or prod
+  labels:                                           # tags on the Ingress
+    {{- include "student-app.labels" . | nindent 4 }}   # name, instance, version, managed-by, chart
+  annotations:                                      # settings for the AWS Load Balancer Controller (how to build the ALB)
+    {{- toYaml .Values.ingress.annotations | nindent 4 }}   # copies all alb.ingress.kubernetes.io/... lines from values.yaml
+spec:                                               # the routing rules
+  ingressClassName: {{ .Values.ingress.className }} # alb → handled by the AWS Load Balancer Controller
+  rules:                                            # list of rules
+    - host: {{ .Values.ingress.host | quote }}      # only requests for this name (student-helm.omverma.trade; ExternalDNS makes the DNS record)
+      http:                                         # HTTP routing for that host
+        paths:                                      # list of paths
+          - path: /                                 # everything starting with "/" (= the whole site)…
+            pathType: Prefix                        # …"Prefix" = match / and everything below it
+            backend:                                # …goes to:
+              service:                              # a Service
+                name: {{ include "student-app.fullname" . }}   # named student-app (service.yaml)
+                port:                               # on its port…
+                  name: http                        # …named "http" (80)
+# end of the "if" at the top
 {{- end }}

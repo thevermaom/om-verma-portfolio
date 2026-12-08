@@ -1,73 +1,83 @@
 # =====================================================================================================
-# templates/deployment.yaml – the web pods. Same as eks/manifests/05-web-deployment.yaml, but with
-# placeholders filled from values.yaml.
+# templates/deployment.yaml – the WEB pods of the Student app (Flask + gunicorn).
+# Same as eks/manifests/05-web-deployment.yaml, but every setting comes from values.yaml / dev.yaml / prod.yaml.
+#
+# How to read a line like   replicas: <placeholder>
+#   .Values.x            = setting x from values.yaml (+ dev.yaml or prod.yaml on top, + --set from the pipeline)
+#   .Release.Namespace   = the namespace from "helm upgrade -n dev"            → dev or prod
+#   include "name" .     = paste a snippet defined in _helpers.tpl
+#   | nindent 4          = start a new line and indent the pasted text by 4 spaces
+#   a "-" just inside the opening braces = remove the spaces / new line on the LEFT of the tag (keeps the YAML tidy)
 # (Careful: Helm reads double curly braces EVERYWHERE in a template, even inside a # comment.)
 # =====================================================================================================
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: {{ include "student-app.fullname" . }}              # → student-app
-  namespace: {{ .Release.Namespace }}                       # → dev or prod
-  labels:
-    {{- include "student-app.labels" . | nindent 4 }}       # paste the labels, indented 4 spaces
-    app.kubernetes.io/component: web
-spec:
+apiVersion: apps/v1                                           # API group + version that knows "Deployment"
+kind: Deployment                                              # keeps N identical pods running, replaces them on change
+metadata:                                                     # the object's name card
+  name: {{ include "student-app.fullname" . }}                # → student-app (the release name)
+  namespace: {{ .Release.Namespace }}                         # → dev or prod (from helm -n)
+  labels:                                                     # tags on the Deployment itself (for kubectl -l and humans)
+    {{- include "student-app.labels" . | nindent 4 }}         # name, instance, version, managed-by, chart
+    app.kubernetes.io/component: web                          # this is the WEB part (not postgres, not pdf-uploader)
+spec:                                                         # what the Deployment should do
+  # replicas is written ONLY when there is NO autoscaler (with an HPA, the HPA sets the number of pods)
   {{- if not .Values.autoscaling.enabled }}
-  replicas: {{ .Values.replicaCount }}                      # only when there is NO HPA (else the HPA sets it)
+  replicas: {{ .Values.replicaCount }}                        # dev: 1 pod (prod uses the HPA instead)
   {{- end }}
-  strategy:
-    type: RollingUpdate                                     # replace pods a few at a time
-    rollingUpdate:
-      maxSurge: {{ .Values.rollingUpdate.maxSurge }}
-      maxUnavailable: {{ .Values.rollingUpdate.maxUnavailable }}
-  minReadySeconds: {{ .Values.minReadySeconds }}
-  revisionHistoryLimit: 5                                   # old ReplicaSets kept by Kubernetes
-  selector:
-    matchLabels:
-      {{- include "student-app.webSelectorLabels" . | nindent 6 }}   # release labels + component: web
-  template:
-    metadata:
-      labels:
-        {{- include "student-app.webSelectorLabels" . | nindent 8 }}
-      annotations:
-        # changes on every "helm upgrade" with a new tag → makes it easy to see which deploy made the pod
+  strategy:                                                   # how to swap old pods for new ones on an upgrade
+    type: RollingUpdate                                       # a few at a time, never all at once
+    rollingUpdate:                                            # the "few at a time" numbers
+      maxSurge: {{ .Values.rollingUpdate.maxSurge }}          # 1 → start 1 extra NEW pod first
+      maxUnavailable: {{ .Values.rollingUpdate.maxUnavailable }}   # 0 → never fewer ready pods than wanted
+  minReadySeconds: {{ .Values.minReadySeconds }}              # 5 → a new pod must stay ready 5 s before the next swap
+  revisionHistoryLimit: 5                                     # keep 5 old ReplicaSets (for kubectl rollout undo)
+  selector:                                                   # HOW the Deployment finds ITS pods
+    matchLabels:                                              # pods must carry ALL these labels
+      {{- include "student-app.webSelectorLabels" . | nindent 6 }}   # name + instance + component: web
+  template:                                                   # the blueprint for every pod
+    metadata:                                                 # the pod's name card
+      labels:                                                 # labels each pod gets (must match the selector above)
+        {{- include "student-app.webSelectorLabels" . | nindent 8 }}  # same 3 labels as the selector
+      annotations:                                            # notes on the pod; changing one → new pods are rolled out
+        # the image tag → easy to see which deploy made the pod (kubectl describe pod)
         student-app/image-tag: {{ include "student-app.imageTag" . | quote }}
-        # changes when the DB ConfigMap content changes → pods restart and read the new values
+        # fingerprint of the DB ConfigMap → when DB_HOST etc. change, the pods restart and read the new values
         checksum/db-config: {{ include (print $.Template.BasePath "/db-configmap.yaml") . | sha256sum }}
-    spec:
-      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+    spec:                                                     # what runs inside the pod
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}   # 45 s to finish after "stop"
+      # the init container is added ONLY when database.waitForDb = true
       {{- if .Values.database.waitForDb }}
-      initContainers:                                       # runs FIRST: wait until Postgres answers
-        - name: wait-for-db
-          image: busybox:1.36
-          command:
-            - sh
-            - -c
+      initContainers:                                         # run FIRST, one after another; the app starts after them
+        - name: wait-for-db                                   # its name (shows in kubectl describe pod)
+          image: busybox:1.36                                 # tiny Linux image that has the "nc" (netcat) tool
+          command:                                            # the command it runs:
+            - sh                                              # the shell…
+            - -c                                              # …runs the text on the next line
             - until nc -z {{ include "student-app.dbHost" . }} {{ .Values.database.port }}; do echo waiting for db; sleep 2; done
-          resources:
-            requests: { cpu: 5m, memory: 8Mi }
-            limits: { memory: 16Mi }
+            # ↑ loop: try to connect to the DB host on 5432, wait 2 s, repeat until it answers
+          resources:                                          # CPU / memory for this small helper
+            requests: { cpu: 5m, memory: 8Mi }                # reserved on the node
+            limits: { memory: 16Mi }                          # killed if it uses more
       {{- end }}
-      containers:
-        - name: web
-          image: "{{ .Values.image.repository }}:{{ include "student-app.imageTag" . }}"   # e.g. …/student-app:abc1234
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
-          ports:
-            - name: http
-              containerPort: {{ .Values.containerPort }}
-          envFrom:                                          # every key of these objects becomes an env variable
-            - configMapRef:
-                name: {{ .Values.database.configMapName }}  # DB_HOST, DB_PORT, DB_NAME, DB_USER …
-            - secretRef:
-                name: {{ .Values.database.secretName }}     # DB_PASSWORD
-          readinessProbe:                                   # gets traffic only when /healthz answers 200
-            httpGet:
-              path: {{ .Values.readinessProbe.path }}
-              port: http
-            periodSeconds: {{ .Values.readinessProbe.periodSeconds }}
-          lifecycle:
-            preStop:                                        # on "stop": keep serving a few seconds first
-              sleep:
-                seconds: {{ .Values.preStopSleepSeconds }}
-          resources:
-            {{- toYaml .Values.resources | nindent 12 }}    # copy the whole resources block from values.yaml
+      containers:                                             # the real app container(s)
+        - name: web                                           # container name
+          image: "{{ .Values.image.repository }}:{{ include "student-app.imageTag" . }}"   # e.g. …/student-app:helm-82aff73
+          imagePullPolicy: {{ .Values.image.pullPolicy }}     # IfNotPresent → download once per node
+          ports:                                              # ports the container listens on
+            - name: http                                      # a NAME for the port (the Service and probe use it)
+              containerPort: {{ .Values.containerPort }}      # 8000 (gunicorn)
+          envFrom:                                            # every key of these objects becomes an env variable
+            - configMapRef:                                   # from a ConfigMap (not secret)
+                name: {{ .Values.database.configMapName }}    # db-config → DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_SSLMODE
+            - secretRef:                                      # from a Secret
+                name: {{ .Values.database.secretName }}       # db-secret → DB_PASSWORD (copied from AWS Secrets Manager)
+          readinessProbe:                                     # "may this pod get traffic?" – checked all the time
+            httpGet:                                          # by calling an HTTP address
+              path: {{ .Values.readinessProbe.path }}         # /healthz
+              port: http                                      # the port named "http" above (8000)
+            periodSeconds: {{ .Values.readinessProbe.periodSeconds }}   # every 5 s
+          lifecycle:                                          # hooks around the container's life
+            preStop:                                          # runs when the pod is told to stop…
+              sleep:                                          # …it just waits…
+                seconds: {{ .Values.preStopSleepSeconds }}    # …15 s, still serving, so the load balancer moves traffic away first
+          resources:                                          # CPU / memory of the app
+            {{- toYaml .Values.resources | nindent 12 }}      # copies the whole resources block from values.yaml / prod.yaml

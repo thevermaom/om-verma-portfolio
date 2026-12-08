@@ -1,19 +1,20 @@
 # =====================================================================================================
 # templates/service.yaml – one stable name for the WEB pods:  student-app.<namespace>  (port 80 → pod port 8000)
+# Pods come and go with new IPs; the Service keeps ONE address and sends traffic to whichever web pods are ready.
 # =====================================================================================================
-apiVersion: v1
-kind: Service
-metadata:
-  name: {{ include "student-app.fullname" . }}
-  namespace: {{ .Release.Namespace }}
-  labels:
-    {{- include "student-app.labels" . | nindent 4 }}
-    app.kubernetes.io/component: web
-spec:
-  type: {{ .Values.service.type }}                  # ClusterIP = internal only
-  selector:
-    {{- include "student-app.webSelectorLabels" . | nindent 4 }}   # web pods of THIS release only (not Postgres)
-  ports:
-    - name: http
-      port: {{ .Values.service.port }}              # 80
-      targetPort: http                              # the container port named "http" (8000)
+apiVersion: v1                                      # core Kubernetes API (Services live here)
+kind: Service                                       # a stable address + load balancing inside the cluster
+metadata:                                           # name card
+  name: {{ include "student-app.fullname" . }}      # → student-app  (DNS inside the cluster: student-app.dev)
+  namespace: {{ .Release.Namespace }}               # → dev or prod
+  labels:                                           # tags on the Service itself
+    {{- include "student-app.labels" . | nindent 4 }}   # name, instance, version, managed-by, chart
+    app.kubernetes.io/component: web                # this Service belongs to the WEB part
+spec:                                               # what the Service does
+  type: {{ .Values.service.type }}                  # ClusterIP = internal only (no public address)
+  selector:                                         # send traffic to pods that have ALL these labels:
+    {{- include "student-app.webSelectorLabels" . | nindent 4 }}   # web pods of THIS release only (not Postgres, not pdf-uploader)
+  ports:                                            # the port list
+    - name: http                                    # name of this port (an Ingress can point to it by name)
+      port: {{ .Values.service.port }}              # 80 = the port callers use (student-app:80)
+      targetPort: http                              # → the container port NAMED "http" in deployment.yaml (8000)

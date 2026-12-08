@@ -1,19 +1,22 @@
 # =====================================================================================================
 # templates/db-configmap.yaml – the NON-secret DB settings. Created ONLY when database.createConfigMap = true
 # (dev.yaml, prod.yaml). The password is NOT here: Secret db-secret comes from AWS via External Secrets.
+# The web pods read every key below as an env variable (deployment.yaml → envFrom).
 # =====================================================================================================
+# the whole file is inside an "if": with createConfigMap = false Helm outputs nothing for it
 {{- if .Values.database.createConfigMap }}
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ .Values.database.configMapName }}        # db-config
-  namespace: {{ .Release.Namespace }}
-  labels:
-    {{- include "student-app.labels" . | nindent 4 }}
-data:                                               # every value must be text → quote
-  DB_HOST: {{ include "student-app.dbHost" . | quote }}     # student-app-postgres (own DB) or database.host
-  DB_PORT: {{ .Values.database.port | quote }}
-  DB_NAME: {{ .Values.database.name | quote }}
-  DB_USER: {{ .Values.database.user | quote }}
-  DB_SSLMODE: {{ .Values.database.sslMode | quote }}
+apiVersion: v1                                      # core Kubernetes API (ConfigMaps live here)
+kind: ConfigMap                                     # a small key → value store for NON-secret settings
+metadata:                                           # name card
+  name: {{ .Values.database.configMapName }}        # → db-config
+  namespace: {{ .Release.Namespace }}               # → dev or prod
+  labels:                                           # tags on the ConfigMap
+    {{- include "student-app.labels" . | nindent 4 }}   # name, instance, version, managed-by, chart
+data:                                               # the settings; every value must be TEXT → "| quote" adds quotes
+  DB_HOST: {{ include "student-app.dbHost" . | quote }}     # "student-app-postgres" (own DB) or database.host
+  DB_PORT: {{ .Values.database.port | quote }}      # "5432" (a number → must be quoted to be text)
+  DB_NAME: {{ .Values.database.name | quote }}      # "portfolio_db"
+  DB_USER: {{ .Values.database.user | quote }}      # "om_user"
+  DB_SSLMODE: {{ .Values.database.sslMode | quote }}    # "disable" (app and DB are both inside the cluster)
+# end of the "if" at the top
 {{- end }}
