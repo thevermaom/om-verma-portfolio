@@ -20,18 +20,29 @@ $h = @{ Authorization = "Bearer $env:GRAFANA_SA_TOKEN"; "Content-Type" = "applic
 
 # the dashboard picks its datasources by name: grafanacloud-<stack>-prom / grafanacloud-<stack>-logs
 $ds = Invoke-RestMethod "$Stack/api/datasources" -Headers $h
-$ds | Where-Object { $_.name -match '^grafanacloud-.*-(prom|logs)$' } | Format-Table name, type, uid
+$ds = @($ds | ForEach-Object { $_ })               # unroll the array (PowerShell 5.1, see the folder note below)
+$ds | Where-Object { $_.name -match '^grafanacloud-.*-(prom|logs)$' } | Format-Table name, type, uid | Out-Host
 if (-not ($ds | Where-Object { $_.name -match '^grafanacloud-.*-prom$' })) { Write-Warning "no grafanacloud-*-prom datasource: pick Prometheus by hand in the dashboard" }
 if (-not ($ds | Where-Object { $_.name -match '^grafanacloud-.*-logs$' })) { Write-Warning "no grafanacloud-*-logs datasource: pick Loki by hand in the dashboard" }
 
 # folder (made once, found by title afterwards)
-$f = Invoke-RestMethod "$Stack/api/folders" -Headers $h | Where-Object { $_.title -eq $Folder } | Select-Object -First 1
+# (store the list first: in PowerShell 5.1 Invoke-RestMethod sends a JSON array down the pipe as ONE object)
+$folders = Invoke-RestMethod "$Stack/api/folders" -Headers $h
+$f = $folders | Where-Object { $_.title -eq $Folder } | Select-Object -First 1
 if (-not $f) { $f = Invoke-RestMethod "$Stack/api/folders" -Method Post -Headers $h -Body (@{ title = $Folder } | ConvertTo-Json) }
 
 foreach ($file in $Files) {
-    $dash = Get-Content $file -Raw -Encoding UTF8 | ConvertFrom-Json
-    $dash.PSObject.Properties.Remove("id")          # Grafana matches on uid
-    $body = @{ dashboard = $dash; folderUid = $f.uid; overwrite = $true; message = "push-dashboards.ps1" } | ConvertTo-Json -Depth 50
-    $r = Invoke-RestMethod "$Stack/api/dashboards/db" -Method Post -Headers $h -Body ([Text.Encoding]::UTF8.GetBytes($body))
+    # send the file's text AS IS: PowerShell 5.1's ConvertFrom-Json → ConvertTo-Json round trip mangles it ("bad request data")
+    $raw = Get-Content $file -Raw -Encoding UTF8
+    $dash = $raw | ConvertFrom-Json                  # only to read the title; Grafana matches the dashboard on its uid
+    $body = '{"dashboard":' + $raw + ',"folderUid":"' + $f.uid + '","overwrite":true,"message":"push-dashboards.ps1"}'
+    try {
+        $r = Invoke-RestMethod "$Stack/api/dashboards/db" -Method Post -Headers $h -Body ([Text.Encoding]::UTF8.GetBytes($body))
+    } catch {
+        # PowerShell 5.1 hides Grafana's answer → read it, it says WHY (e.g. "folder not found")
+        $resp = $_.Exception.Response
+        if ($resp) { $msg = (New-Object IO.StreamReader($resp.GetResponseStream())).ReadToEnd() } else { $msg = $_.Exception.Message }
+        throw "Grafana refused $file : $msg"
+    }
     Write-Host "$($dash.title) -> $Stack$($r.url)  (version $($r.version))" -ForegroundColor Green
 }
