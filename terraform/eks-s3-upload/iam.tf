@@ -80,11 +80,11 @@ data "aws_iam_policy_document" "s3_access" {
     }
   }
 
-  # write and read PDFs – only inside uploads/, never delete
+  # write, read and delete PDFs – only inside uploads/ (the Delete button in the app; no versioning → permanent)
   statement {
-    sid       = "ReadWriteUploads"
+    sid       = "ReadWriteDeleteUploads"
     effect    = "Allow"
-    actions   = ["s3:PutObject", "s3:GetObject"]
+    actions   = ["s3:PutObject", "s3:GetObject", "s3:DeleteObject"]
     resources = ["${aws_s3_bucket.uploads[each.key].arn}/${var.upload_prefix}*"]
   }
 }

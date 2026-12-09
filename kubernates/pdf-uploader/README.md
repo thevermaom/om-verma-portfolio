@@ -57,6 +57,7 @@ and may only list, put and get under `uploads/` in its bucket.
 | `POST /simulate?count=N` | the app generates N (1–20) sample PDFs itself and uploads them |
 | `GET /files` | JSON list of `uploads/` |
 | `GET /download?key=uploads/…` | redirect to a 5-minute presigned S3 URL |
+| `POST /delete` (field `key=uploads/…`) | the **Delete** button: deletes the PDF from S3 for good (no versioning). Missing file → 404, key outside `uploads/` → 400 |
 | `GET /whoami` | the pod's AWS identity → `assumed-role/om-eks-pdf-uploader-<env>/…` |
 | `GET /healthz` | probe + ALB health check (no AWS call) |
 | `GET /metrics` | Prometheus metrics of both gunicorn workers, summed (scraped by Alloy → Grafana Cloud) |
@@ -69,6 +70,7 @@ and may only list, put and get under `uploads/` in its bucket.
 | `pdf_upload_size_bytes` (histogram) | `source` | size of each PDF stored in S3 |
 | `pdf_upload_duration_seconds` (histogram) | `source` | time of the S3 `PutObject` call |
 | `pdf_uploader_s3_check_ok` | none | 1 = the startup S3 self-check passed in every running worker |
+| `pdf_deletes_total` | `result` = ok / not_found / bad_key / s3_error | one +1 per click on Delete (log line: `deleted s3://… (<n> bytes)`) |
 
 gunicorn runs 2 worker processes, so the app uses prometheus_client's multiprocess mode. Each worker writes its numbers to
 `$PROMETHEUS_MULTIPROC_DIR` (`/tmp/prometheus`, emptied by [gunicorn.conf.py](gunicorn.conf.py) at start), and `/metrics` adds them up.
@@ -141,6 +143,8 @@ aws s3 ls s3://omverma-pdf-uploads-dev-430013478045/uploads/ --recursive
 | Uploads from the laptop through the ALB | in the dev bucket, `application/pdf`, `AES256` ✅ |
 | Text file renamed `.pdf` / download outside `uploads/` | 415 / 400 ✅ |
 | From the uploader pod: put in `other/`, delete in `uploads/`, list all buckets, list bucket root | all `AccessDenied` ✅ (least privilege) |
+
+On 9 Dec 2026 the role also got `s3:DeleteObject` on `uploads/*`, for the Delete button. Deleting outside `uploads/` is still denied.
 | a pod with ServiceAccount `default` in dev + a valid STS token → assume the dev role | `AccessDenied` ✅ |
 
 ## Proof in the logs (and in Grafana)

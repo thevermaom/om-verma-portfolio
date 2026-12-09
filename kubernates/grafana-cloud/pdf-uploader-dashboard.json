@@ -1,7 +1,6 @@
 {
   "uid": "pdf-uploader-cloud",
-  "title": "PDF uploader – uploads (Prometheus + Loki)",
-  "description": "Every PDF upload on om-eks: metrics scraped from /metrics (Prometheus) and the 'uploaded s3://…' log line (Loki), both shipped by Alloy. Source: kubernates/grafana-cloud/pdf-uploader-dashboard.json – push with push-dashboards.ps1",
+  "title": "PDF uploader – uploads (Prometheus + Loki)",  "description": "Every PDF upload on om-eks: metrics scraped from /metrics (Prometheus) and the 'uploaded s3://…' log line (Loki), both shipped by Alloy. Source: kubernates/grafana-cloud/pdf-uploader-dashboard.json – push with push-dashboards.ps1",
   "tags": ["pdf-uploader", "s3", "om-eks"],
   "timezone": "browser",
   "editable": true,
@@ -54,6 +53,18 @@
         },
         "textFormat": "{{source}}: {{key}} ({{bytes}} bytes)",
         "tagKeys": "source"
+      },
+      {
+        "name": "PDF deleted",
+        "enable": true,
+        "iconColor": "red",
+        "datasource": { "type": "loki", "uid": "${loki}" },
+        "target": {
+          "refId": "AnnoDel",
+          "expr": "{cluster=\"om-eks\", namespace=\"$namespace\", container=\"pdf-uploader\"} |= \"deleted s3://\" | regexp `deleted s3://[^/]+/(?P<key>\\S+) \\((?P<bytes>\\d+) bytes\\)`",
+          "queryType": "range"
+        },
+        "textFormat": "deleted: {{key}} ({{bytes}} bytes)"
       }
     ]
   },
@@ -71,7 +82,7 @@
       "type": "stat",
       "title": "PDFs uploaded",
       "description": "sum(increase(pdf_uploads_total{result=\"ok\"})) over the dashboard time range – manual uploads + /simulate",
-      "gridPos": { "x": 0, "y": 1, "w": 6, "h": 5 },
+      "gridPos": { "x": 0, "y": 1, "w": 5, "h": 5 },
       "datasource": { "type": "prometheus", "uid": "${prom}" },
       "targets": [
         { "refId": "A", "expr": "sum(round(increase(pdf_uploads_total{cluster=\"om-eks\", namespace=\"$namespace\", result=\"ok\"}[$__range])))", "instant": true }
@@ -87,7 +98,7 @@
       "type": "stat",
       "title": "Rejected / failed uploads",
       "description": "result != ok: no_file (400), not_pdf (415), too_large (413), s3_error (502)",
-      "gridPos": { "x": 6, "y": 1, "w": 6, "h": 5 },
+      "gridPos": { "x": 5, "y": 1, "w": 5, "h": 5 },
       "datasource": { "type": "prometheus", "uid": "${prom}" },
       "targets": [
         { "refId": "A", "expr": "sum(round(increase(pdf_uploads_total{cluster=\"om-eks\", namespace=\"$namespace\", result!=\"ok\"}[$__range])))", "instant": true }
@@ -103,10 +114,26 @@
       "options": { "colorMode": "background", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } }
     },
     {
+      "id": 9,
+      "type": "stat",
+      "title": "PDFs deleted",
+      "description": "sum(increase(pdf_deletes_total{result=\"ok\"})) – the Delete button on the uploader page",
+      "gridPos": { "x": 10, "y": 1, "w": 5, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "${prom}" },
+      "targets": [
+        { "refId": "A", "expr": "sum(round(increase(pdf_deletes_total{cluster=\"om-eks\", namespace=\"$namespace\", result=\"ok\"}[$__range])))", "instant": true }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "short", "decimals": 0, "noValue": "0", "color": { "mode": "fixed", "fixedColor": "red" } },
+        "overrides": []
+      },
+      "options": { "colorMode": "background", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } }
+    },
+    {
       "id": 3,
       "type": "stat",
-      "title": "Data stored in S3",
-      "gridPos": { "x": 12, "y": 1, "w": 6, "h": 5 },
+      "title": "Data uploaded to S3",
+      "gridPos": { "x": 15, "y": 1, "w": 5, "h": 5 },
       "datasource": { "type": "prometheus", "uid": "${prom}" },
       "targets": [
         { "refId": "A", "expr": "sum(increase(pdf_upload_size_bytes_sum{cluster=\"om-eks\", namespace=\"$namespace\"}[$__range]))", "instant": true }
@@ -119,7 +146,7 @@
       "type": "stat",
       "title": "S3 access check (now)",
       "description": "pdf_uploader_s3_check_ok: 1 when every running worker passed the startup list/put/head check with the IRSA role",
-      "gridPos": { "x": 18, "y": 1, "w": 6, "h": 5 },
+      "gridPos": { "x": 20, "y": 1, "w": 4, "h": 5 },
       "datasource": { "type": "prometheus", "uid": "${prom}" },
       "targets": [
         { "refId": "A", "expr": "min(pdf_uploader_s3_check_ok{cluster=\"om-eks\", namespace=\"$namespace\"})", "instant": true }
@@ -140,7 +167,7 @@
     {
       "id": 5,
       "type": "timeseries",
-      "title": "Uploads per minute by source · result",
+      "title": "Uploads and deletes per minute",
       "gridPos": { "x": 0, "y": 6, "w": 12, "h": 8 },
       "datasource": { "type": "prometheus", "uid": "${prom}" },
       "interval": "1m",
@@ -149,6 +176,11 @@
           "refId": "A",
           "expr": "sum by (source, result) (round(increase(pdf_uploads_total{cluster=\"om-eks\", namespace=\"$namespace\"}[1m]))) > 0",
           "legendFormat": "{{source}} · {{result}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (result) (round(increase(pdf_deletes_total{cluster=\"om-eks\", namespace=\"$namespace\"}[1m]))) > 0",
+          "legendFormat": "delete · {{result}}"
         }
       ],
       "fieldConfig": {
@@ -211,13 +243,13 @@
     {
       "id": 8,
       "type": "logs",
-      "title": "Upload events, rejections, S3 check, AWS errors",
+      "title": "Uploads, deletes, rejections, S3 check, AWS errors",
       "gridPos": { "x": 0, "y": 24, "w": 24, "h": 10 },
       "datasource": { "type": "loki", "uid": "${loki}" },
       "targets": [
         {
           "refId": "A",
-          "expr": "{cluster=\"om-eks\", namespace=\"$namespace\", container=\"pdf-uploader\"} |~ \"uploaded s3://|rejected upload|S3 access check|AWS call failed\"",
+          "expr": "{cluster=\"om-eks\", namespace=\"$namespace\", container=\"pdf-uploader\"} |~ \"uploaded s3://|deleted s3://|delete:|rejected upload|S3 access check|AWS call failed\"",
           "queryType": "range"
         }
       ],

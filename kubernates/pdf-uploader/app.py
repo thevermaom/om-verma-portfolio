@@ -18,13 +18,16 @@ Endpoints:
   POST /simulate    the app MAKES a small PDF itself and uploads it (no file needed)  curl -X POST http://<alb>/simulate
   GET  /files       JSON list of the uploaded PDFs
   GET  /download    ?key=uploads/... → redirect to a presigned S3 link (valid 5 min)
+  POST /delete      form/query field "key" = uploads/... → deletes the PDF from S3 (permanent: no versioning)
   GET  /whoami      which AWS identity the pod has (proves IRSA works: shows the assumed role)
   GET  /healthz     200 OK – for the Kubernetes probe and the ALB health check (does NOT call AWS)
   GET  /metrics     Prometheus metrics (scraped by Alloy → Grafana Cloud Prometheus, kubernates/logging/)
 
-Every upload leaves TWO traces in Grafana Cloud:
+Every upload and delete leaves TWO traces in Grafana Cloud:
   metrics  pdf_uploads_total{source,result} · pdf_upload_size_bytes · pdf_upload_duration_seconds  → Prometheus
+           pdf_deletes_total{result}
   log line "uploaded s3://<bucket>/<key> (<n> bytes, <source>)"                                    → Loki
+           "deleted s3://<bucket>/<key> (<n> bytes)"
 """
 
 import datetime
@@ -71,9 +74,13 @@ UPLOAD_SECONDS = Histogram("pdf_upload_duration_seconds", "Time of the S3 PutObj
                            buckets=(0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10))
 S3_CHECK_OK = Gauge("pdf_uploader_s3_check_ok", "1 = the startup S3 self-check passed, 0 = it failed",
                     multiprocess_mode="livemin")   # 0 if ANY live worker failed its check
-for _src in ("upload", "simulate"):                # start every series at 0, so increase() sees the first upload
+DELETES = Counter("pdf_deletes_total", "PDF delete attempts",
+                  ["result"])             # ok | not_found | bad_key | s3_error
+for _src in ("upload", "simulate"):                # start every series at 0, so increase() sees the first event
     for _res in ("ok", "no_file", "not_pdf", "too_large", "s3_error"):
         UPLOADS.labels(_src, _res)
+for _res in ("ok", "not_found", "bad_key", "s3_error"):
+    DELETES.labels(_res)
 
 
 def s3_self_check() -> None:
@@ -250,6 +257,35 @@ def download():
     return redirect(url)
 
 
+@app.post("/delete")
+def delete():
+    """Delete one PDF. head_object first: S3's delete answers 204 even for a missing key, so we check it exists."""
+    key = request.values.get("key", "")
+    if not key.startswith(PREFIX) or key.startswith(SELFCHECK_DIR) or ".." in key:
+        DELETES.labels("bad_key").inc()
+        return jsonify(error=f"key must be a file under {PREFIX}"), 400
+    try:
+        size = s3.head_object(Bucket=BUCKET, Key=key)["ContentLength"]
+    except ClientError as e:
+        if e.response.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound"):
+            DELETES.labels("not_found").inc()
+            log.warning("delete: s3://%s/%s not found", BUCKET, key)
+            return jsonify(error="no such file", key=key), 404
+        DELETES.labels("s3_error").inc()
+        raise                                             # → aws_error below: log + 502
+    try:
+        s3.delete_object(Bucket=BUCKET, Key=key)
+    except (ClientError, BotoCoreError):
+        DELETES.labels("s3_error").inc()
+        raise
+    DELETES.labels("ok").inc()
+    # ⚠️ the Grafana Cloud dashboard parses this exact text
+    log.info("deleted s3://%s/%s (%d bytes)", BUCKET, key, size)
+    if wants_html():
+        return redirect(url_for("index", deleted=key))
+    return jsonify(deleted=key, bucket=BUCKET, size_bytes=size), 200
+
+
 @app.errorhandler(413)
 def too_big(_):
     if request.path == "/upload":
@@ -272,10 +308,12 @@ PAGE = """<!doctype html>
  form{margin:12px 0;padding:16px;border:1px solid #ddd;border-radius:8px}
  table{border-collapse:collapse;width:100%} td,th{padding:6px 8px;border-bottom:1px solid #eee;text-align:left;font-size:14px}
  .ok{background:#e8f6ec;padding:8px 12px;border-radius:6px} code{background:#f3f3f3;padding:1px 4px;border-radius:4px}
+ .del{background:#fdecea} td form{margin:0;padding:0;border:0} .delbtn{color:#b42318;background:none;border:1px solid #f1b8b2;border-radius:4px;cursor:pointer}
 </style></head><body>
 <h1>PDF uploader → S3</h1>
 <p>Bucket <code>{{ bucket }}</code> · pod <code>{{ pod }}</code> · access through IAM role <code>{{ role }}</code></p>
 {% if uploaded %}<p class="ok">Uploaded <code>{{ uploaded }}</code></p>{% endif %}
+{% if deleted %}<p class="ok del">Deleted <code>{{ deleted }}</code></p>{% endif %}
 <form action="/upload" method="post" enctype="multipart/form-data">
   <b>Upload a PDF</b> (max {{ max_mb }} MB)<br><br>
   <input type="file" name="file" accept="application/pdf" required> <button>Upload</button>
@@ -283,10 +321,12 @@ PAGE = """<!doctype html>
 <form action="/simulate" method="post"><b>Simulate</b>: the app makes a sample PDF and uploads it
   <button>Simulate upload</button></form>
 <h2>Latest uploads</h2>
-<table><tr><th>Key</th><th>Size</th><th>Uploaded (UTC)</th></tr>
+<table><tr><th>Key</th><th>Size</th><th>Uploaded (UTC)</th><th></th></tr>
 {% for f in files %}<tr><td><a href="/download?key={{ f.key|urlencode }}">{{ f.key }}</a></td>
-<td>{{ f.size_bytes }} B</td><td>{{ f.last_modified[:19] }}</td></tr>
-{% else %}<tr><td colspan="3">No PDFs yet</td></tr>{% endfor %}
+<td>{{ f.size_bytes }} B</td><td>{{ f.last_modified[:19] }}</td>
+<td><form action="/delete" method="post" onsubmit="return confirm('Delete this PDF from S3 for good?')">
+<input type="hidden" name="key" value="{{ f.key }}"><button class="delbtn">Delete</button></form></td></tr>
+{% else %}<tr><td colspan="4">No PDFs yet</td></tr>{% endfor %}
 </table></body></html>"""
 
 
@@ -298,6 +338,7 @@ def index():
         pod=os.environ.get("HOSTNAME", "?"),
         role=(os.environ.get("AWS_ROLE_ARN") or "none (no IRSA!)").split("/")[-1],
         uploaded=request.args.get("uploaded"),
+        deleted=request.args.get("deleted"),
         files=list_pdfs(),
         max_mb=MAX_MB,
     )
