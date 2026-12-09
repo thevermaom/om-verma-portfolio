@@ -274,6 +274,6 @@ jobs:                                             # the 3 jobs. Each one starts 
             echo
             kubectl get pods,hpa -n "$ENV" -l app.kubernetes.io/instance="$HELM_RELEASE" -o wide   # pods + autoscaler
             echo
-            kubectl get ingress -n "$ENV" -l app.kubernetes.io/component=pdf-uploader   # the PDF uploader's ALB address
+            kubectl get ingress -n "$ENV" student-app-pdf-uploader --ignore-not-found   # the PDF uploader's ALB address
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

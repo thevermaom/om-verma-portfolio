@@ -1,0 +1,227 @@
+{
+  "uid": "pdf-uploader-cloud",
+  "title": "PDF uploader – uploads (Prometheus + Loki)",
+  "description": "Every PDF upload on om-eks: metrics scraped from /metrics (Prometheus) and the 'uploaded s3://…' log line (Loki), both shipped by Alloy. Source: kubernates/grafana-cloud/pdf-uploader-dashboard.json – push with push-dashboards.ps1",
+  "tags": ["pdf-uploader", "s3", "om-eks"],
+  "timezone": "browser",
+  "editable": true,
+  "graphTooltip": 1,
+  "refresh": "30s",
+  "schemaVersion": 41,
+  "time": { "from": "now-6h", "to": "now" },
+  "templating": {
+    "list": [
+      {
+        "name": "prom",
+        "label": "Prometheus",
+        "type": "datasource",
+        "query": "prometheus",
+        "regex": "/grafanacloud-.*-prom$/",
+        "hide": 0
+      },
+      {
+        "name": "loki",
+        "label": "Loki",
+        "type": "datasource",
+        "query": "loki",
+        "regex": "/grafanacloud-.*-logs$/",
+        "hide": 0
+      },
+      {
+        "name": "namespace",
+        "label": "Namespace",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "${prom}" },
+        "query": { "query": "label_values(pdf_uploads_total{cluster=\"om-eks\"}, namespace)", "refId": "ns" },
+        "definition": "label_values(pdf_uploads_total{cluster=\"om-eks\"}, namespace)",
+        "refresh": 2,
+        "current": { "text": "dev", "value": "dev" },
+        "sort": 1
+      }
+    ]
+  },
+  "annotations": {
+    "list": [
+      {
+        "name": "PDF uploaded",
+        "enable": true,
+        "iconColor": "green",
+        "datasource": { "type": "loki", "uid": "${loki}" },
+        "target": {
+          "refId": "Anno",
+          "expr": "{cluster=\"om-eks\", namespace=\"$namespace\", container=\"pdf-uploader\"} |= \"uploaded s3://\" | regexp `uploaded s3://[^/]+/(?P<key>\\S+) \\((?P<bytes>\\d+) bytes, (?P<source>\\w+)\\)`",
+          "queryType": "range"
+        },
+        "textFormat": "{{source}}: {{key}} ({{bytes}} bytes)",
+        "tagKeys": "source"
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 100,
+      "type": "row",
+      "title": "Prometheus – metrics from the app's /metrics endpoint",
+      "collapsed": false,
+      "gridPos": { "x": 0, "y": 0, "w": 24, "h": 1 },
+      "panels": []
+    },
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "PDFs uploaded",
+      "description": "sum(increase(pdf_uploads_total{result=\"ok\"})) over the dashboard time range – manual uploads + /simulate",
+      "gridPos": { "x": 0, "y": 1, "w": 6, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "${prom}" },
+      "targets": [
+        { "refId": "A", "expr": "sum(round(increase(pdf_uploads_total{cluster=\"om-eks\", namespace=\"$namespace\", result=\"ok\"}[$__range])))", "instant": true }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "short", "decimals": 0, "noValue": "0", "color": { "mode": "fixed", "fixedColor": "green" } },
+        "overrides": []
+      },
+      "options": { "colorMode": "background", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Rejected / failed uploads",
+      "description": "result != ok: no_file (400), not_pdf (415), too_large (413), s3_error (502)",
+      "gridPos": { "x": 6, "y": 1, "w": 6, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "${prom}" },
+      "targets": [
+        { "refId": "A", "expr": "sum(round(increase(pdf_uploads_total{cluster=\"om-eks\", namespace=\"$namespace\", result!=\"ok\"}[$__range])))", "instant": true }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short", "decimals": 0, "noValue": "0",
+          "color": { "mode": "thresholds" },
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "orange", "value": 1 } ] }
+        },
+        "overrides": []
+      },
+      "options": { "colorMode": "background", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Data stored in S3",
+      "gridPos": { "x": 12, "y": 1, "w": 6, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "${prom}" },
+      "targets": [
+        { "refId": "A", "expr": "sum(increase(pdf_upload_size_bytes_sum{cluster=\"om-eks\", namespace=\"$namespace\"}[$__range]))", "instant": true }
+      ],
+      "fieldConfig": { "defaults": { "unit": "decbytes", "noValue": "0", "color": { "mode": "fixed", "fixedColor": "blue" } }, "overrides": [] },
+      "options": { "colorMode": "value", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "S3 access check (now)",
+      "description": "pdf_uploader_s3_check_ok: 1 when every running worker passed the startup list/put/head check with the IRSA role",
+      "gridPos": { "x": 18, "y": 1, "w": 6, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "${prom}" },
+      "targets": [
+        { "refId": "A", "expr": "min(pdf_uploader_s3_check_ok{cluster=\"om-eks\", namespace=\"$namespace\"})", "instant": true }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "no data",
+          "mappings": [
+            { "type": "value", "options": { "1": { "text": "OK", "color": "green" }, "0": { "text": "FAILED", "color": "red" } } }
+          ],
+          "color": { "mode": "thresholds" },
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "green", "value": 1 } ] }
+        },
+        "overrides": []
+      },
+      "options": { "colorMode": "background", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Uploads per minute by source · result",
+      "gridPos": { "x": 0, "y": 6, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "${prom}" },
+      "interval": "1m",
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (source, result) (round(increase(pdf_uploads_total{cluster=\"om-eks\", namespace=\"$namespace\"}[1m]))) > 0",
+          "legendFormat": "{{source}} · {{result}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short", "decimals": 0,
+          "custom": { "drawStyle": "bars", "fillOpacity": 80, "lineWidth": 0, "stacking": { "mode": "normal" } }
+        },
+        "overrides": []
+      },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "S3 PutObject time (p50 / p95)",
+      "gridPos": { "x": 12, "y": 6, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "${prom}" },
+      "targets": [
+        { "refId": "A", "expr": "histogram_quantile(0.5, sum by (le) (rate(pdf_upload_duration_seconds_bucket{cluster=\"om-eks\", namespace=\"$namespace\"}[$__rate_interval])))", "legendFormat": "p50" },
+        { "refId": "B", "expr": "histogram_quantile(0.95, sum by (le) (rate(pdf_upload_duration_seconds_bucket{cluster=\"om-eks\", namespace=\"$namespace\"}[$__rate_interval])))", "legendFormat": "p95" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s", "custom": { "drawStyle": "points", "pointSize": 6, "spanNulls": false } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 101,
+      "type": "row",
+      "title": "Loki – one log line per upload",
+      "collapsed": false,
+      "gridPos": { "x": 0, "y": 14, "w": 24, "h": 1 },
+      "panels": []
+    },
+    {
+      "id": 7,
+      "type": "table",
+      "title": "Uploaded files",
+      "gridPos": { "x": 0, "y": 15, "w": 24, "h": 9 },
+      "datasource": { "type": "loki", "uid": "${loki}" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{cluster=\"om-eks\", namespace=\"$namespace\", container=\"pdf-uploader\"} |= \"uploaded s3://\" | regexp `uploaded s3://(?P<bucket>[^/]+)/(?P<key>\\S+) \\((?P<bytes>\\d+) bytes, (?P<source>\\w+)\\)`",
+          "queryType": "range"
+        }
+      ],
+      "transformations": [
+        { "id": "extractFields", "options": { "source": "labels", "format": "auto", "replace": false, "keepTime": false } },
+        {
+          "id": "organize",
+          "options": {
+            "includeByName": { "Time": true, "key": true, "bytes": true, "source": true, "bucket": true, "pod": true },
+            "indexByName": { "Time": 0, "source": 1, "key": 2, "bytes": 3, "bucket": 4, "pod": 5 },
+            "renameByName": { "Time": "Uploaded", "key": "S3 key", "bytes": "Bytes", "source": "Source", "bucket": "Bucket", "pod": "Pod" }
+          }
+        },
+        { "id": "sortBy", "options": { "sort": [ { "field": "Uploaded", "desc": true } ] } }
+      ],
+      "options": { "showHeader": true, "cellHeight": "sm" }
+    },
+    {
+      "id": 8,
+      "type": "logs",
+      "title": "Upload events, rejections, S3 check, AWS errors",
+      "gridPos": { "x": 0, "y": 24, "w": 24, "h": 10 },
+      "datasource": { "type": "loki", "uid": "${loki}" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{cluster=\"om-eks\", namespace=\"$namespace\", container=\"pdf-uploader\"} |~ \"uploaded s3://|rejected upload|S3 access check|AWS call failed\"",
+          "queryType": "range"
+        }
+      ],
+      "options": { "showTime": true, "wrapLogMessage": true, "sortOrder": "Descending", "enableLogDetails": true, "showLabels": false }
+    }
+  ]
+}

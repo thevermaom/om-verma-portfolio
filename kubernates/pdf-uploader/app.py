@@ -20,17 +20,25 @@ Endpoints:
   GET  /download    ?key=uploads/... → redirect to a presigned S3 link (valid 5 min)
   GET  /whoami      which AWS identity the pod has (proves IRSA works: shows the assumed role)
   GET  /healthz     200 OK – for the Kubernetes probe and the ALB health check (does NOT call AWS)
+  GET  /metrics     Prometheus metrics (scraped by Alloy → Grafana Cloud Prometheus, kubernates/logging/)
+
+Every upload leaves TWO traces in Grafana Cloud:
+  metrics  pdf_uploads_total{source,result} · pdf_upload_size_bytes · pdf_upload_duration_seconds  → Prometheus
+  log line "uploaded s3://<bucket>/<key> (<n> bytes, <source>)"                                    → Loki
 """
 
 import datetime
 import logging
 import os
 import re
+import time
 import uuid
 
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
-from flask import Flask, jsonify, redirect, render_template_string, request, url_for
+from flask import Flask, Response, jsonify, redirect, render_template_string, request, url_for
+from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Counter, Gauge, Histogram, generate_latest
+from prometheus_client import multiprocess
 
 # ---------- settings (env variables set by the Helm chart, values.yaml → deployment.yaml) ----------
 BUCKET = os.environ["S3_BUCKET"]                        # e.g. omverma-pdf-uploads-430013478045 (required)
@@ -51,6 +59,21 @@ s3 = boto3.client("s3", region_name=REGION)
 sts = boto3.client("sts", region_name=REGION)
 
 SELFCHECK_DIR = f"{PREFIX}_selfcheck/"   # marker objects of the startup check (hidden from the file list)
+
+# ---------- Prometheus metrics ----------
+# gunicorn runs 2 worker PROCESSES; each counts its own uploads. With PROMETHEUS_MULTIPROC_DIR set (Dockerfile)
+# every worker writes its numbers to files there, and /metrics adds them up → one correct total per pod.
+UPLOADS = Counter("pdf_uploads_total", "PDF upload attempts",
+                  ["source", "result"])   # source: upload|simulate · result: ok|no_file|not_pdf|too_large|s3_error
+UPLOAD_BYTES = Histogram("pdf_upload_size_bytes", "Size of PDFs stored in S3", ["source"],
+                         buckets=(1_000, 10_000, 100_000, 500_000, 1_000_000, 2_000_000, 5_000_000, 10_000_000))
+UPLOAD_SECONDS = Histogram("pdf_upload_duration_seconds", "Time of the S3 PutObject call", ["source"],
+                           buckets=(0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10))
+S3_CHECK_OK = Gauge("pdf_uploader_s3_check_ok", "1 = the startup S3 self-check passed, 0 = it failed",
+                    multiprocess_mode="livemin")   # 0 if ANY live worker failed its check
+for _src in ("upload", "simulate"):                # start every series at 0, so increase() sees the first upload
+    for _res in ("ok", "no_file", "not_pdf", "too_large", "s3_error"):
+        UPLOADS.labels(_src, _res)
 
 
 def s3_self_check() -> None:
@@ -76,9 +99,11 @@ def s3_self_check() -> None:
         head = s3.head_object(Bucket=BUCKET, Key=key)
         log.info("S3 access check OK: identity=%s bucket=%s list=ok put=ok head=ok key=%s sse=%s",
                  arn, BUCKET, key, head.get("ServerSideEncryption"))
+        S3_CHECK_OK.set(1)
     except (ClientError, BotoCoreError) as e:
         log.error("S3 access check FAILED at %s: bucket=%s role=%s error=%s",
                   step, BUCKET, os.environ.get("AWS_ROLE_ARN"), e)
+        S3_CHECK_OK.set(0)
 
 
 s3_self_check()   # runs once per gunicorn worker when it loads app.py
@@ -95,13 +120,22 @@ def put_pdf(data: bytes, filename: str, source: str) -> dict:
     """Upload PDF bytes to s3://BUCKET/uploads/YYYY/MM/DD/<uuid>-<name>.pdf and return the details."""
     now = datetime.datetime.now(datetime.timezone.utc)
     key = f"{PREFIX}{now:%Y/%m/%d}/{uuid.uuid4().hex[:8]}-{safe_name(filename)}"
-    s3.put_object(
-        Bucket=BUCKET,
-        Key=key,
-        Body=data,
-        ContentType="application/pdf",
-        Metadata={"source": source, "original-name": safe_name(filename)},  # shown in the S3 console
-    )
+    start = time.perf_counter()
+    try:
+        s3.put_object(
+            Bucket=BUCKET,
+            Key=key,
+            Body=data,
+            ContentType="application/pdf",
+            Metadata={"source": source, "original-name": safe_name(filename)},  # shown in the S3 console
+        )
+    except (ClientError, BotoCoreError):
+        UPLOADS.labels(source, "s3_error").inc()   # the error handler at the bottom logs it and answers 502
+        raise
+    UPLOAD_SECONDS.labels(source).observe(time.perf_counter() - start)
+    UPLOAD_BYTES.labels(source).observe(len(data))
+    UPLOADS.labels(source, "ok").inc()
+    # ⚠️ the Grafana dashboards parse this exact text – change them too if you change it
     log.info("uploaded s3://%s/%s (%d bytes, %s)", BUCKET, key, len(data), source)
     return {"bucket": BUCKET, "key": key, "size_bytes": len(data), "uri": f"s3://{BUCKET}/{key}"}
 
@@ -151,6 +185,14 @@ def healthz():
     return "ok", 200
 
 
+@app.get("/metrics")
+def metrics():
+    """The numbers of ALL gunicorn workers of this pod, summed (multiprocess mode, see the metrics above)."""
+    registry = CollectorRegistry()
+    multiprocess.MultiProcessCollector(registry)
+    return Response(generate_latest(registry), mimetype=CONTENT_TYPE_LATEST)
+
+
 @app.get("/whoami")
 def whoami():
     ident = sts.get_caller_identity()
@@ -166,9 +208,12 @@ def whoami():
 def upload():
     f = request.files.get("file")
     if f is None or f.filename == "":
+        UPLOADS.labels("upload", "no_file").inc()
         return jsonify(error="send a PDF in the form field 'file'"), 400
     data = f.read()
     if not data.startswith(b"%PDF-"):                     # check the content, not just the name
+        UPLOADS.labels("upload", "not_pdf").inc()
+        log.warning("rejected upload %s: not a PDF", safe_name(f.filename))
         return jsonify(error="not a PDF (file must start with %PDF-)"), 415
     result = put_pdf(data, f.filename, source="upload")
     if wants_html():
@@ -207,6 +252,9 @@ def download():
 
 @app.errorhandler(413)
 def too_big(_):
+    if request.path == "/upload":
+        UPLOADS.labels("upload", "too_large").inc()
+        log.warning("rejected upload: larger than %d MB", MAX_MB)
     return jsonify(error=f"file larger than {MAX_MB} MB"), 413
 
 

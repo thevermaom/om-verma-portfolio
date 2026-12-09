@@ -8,6 +8,12 @@
 #   3. tails their log files  /var/log/pods/<ns>_<pod>_<uid>/<container>/0.log   (local.file_match + loki.source.file)
 #   4. unwraps the container-runtime format, drops probe noise       (loki.process)
 #   5. pushes to Loki                                                (loki.write → http://loki.logging.svc:3100)
+#   6. ALSO sends the PDF uploader's lines to Grafana Cloud Loki     (loki.write "grafana_cloud")
+#   7. scrapes /metrics of pods with prometheus.io/scrape=true on its node → Grafana Cloud Prometheus
+#      (prometheus.scrape + prometheus.remote_write "grafana_cloud")
+#
+# 6 + 7 = every PDF upload shows up in https://orangeelephant1089.grafana.net (metrics AND log line).
+# Grafana Cloud URLs / user IDs / token come from Secret logging/grafana-cloud (made by install.ps1, never in git).
 #
 # These files are what `kubectl logs` reads too – so Grafana shows exactly the same lines, but kept for 7 days
 # and searchable across all pods (and still there after a pod is deleted).
@@ -25,6 +31,18 @@ alloy:
   resources:
     requests: { cpu: 20m, memory: 64Mi }
     limits: { memory: 256Mi }
+  # Grafana Cloud connection, read in the config with sys.env("…"). Secret made by install.ps1.
+  extraEnv:
+    - name: GC_PROM_URL                 # https://prometheus-prod-…grafana.net/api/prom/push
+      valueFrom: { secretKeyRef: { name: grafana-cloud, key: prom-url } }
+    - name: GC_PROM_USER                # numeric "Username / Instance ID" of the Prometheus data source
+      valueFrom: { secretKeyRef: { name: grafana-cloud, key: prom-user } }
+    - name: GC_LOKI_URL                 # https://logs-prod-…grafana.net/loki/api/v1/push
+      valueFrom: { secretKeyRef: { name: grafana-cloud, key: loki-url } }
+    - name: GC_LOKI_USER                # numeric "User" of the Loki data source
+      valueFrom: { secretKeyRef: { name: grafana-cloud, key: loki-user } }
+    - name: GC_TOKEN                    # Access Policy token with metrics:write + logs:write
+      valueFrom: { secretKeyRef: { name: grafana-cloud, key: token } }
   configMap:
     content: |-
       // ---------- 1. the pods on THIS node ----------
@@ -110,19 +128,120 @@ alloy:
           }
         }
 
-        // health checks every 5–15 s from kubelet + the ALB were ~97 % of the uploader's lines → not stored
+        // health checks every 5–15 s from kubelet + the ALB were ~97 % of the uploader's lines → not stored.
+        // Same for Alloy's own /metrics scrape every 30 s (step 7).
         stage.drop {
-          expression          = "\"GET /healthz[^\"]*\" 200 .*(kube-probe|ELB-HealthChecker)"
+          expression          = "\"GET /(healthz|metrics)[^\"]*\" 200 .*(kube-probe|ELB-HealthChecker|Alloy/)"
           drop_counter_reason = "healthcheck"
         }
 
-        forward_to = [loki.write.default.receiver]
+        forward_to = [loki.write.default.receiver, loki.process.grafana_cloud.receiver]
       }
 
       // ---------- 5. send to Loki ----------
       loki.write "default" {
         endpoint {
           url = "http://loki.logging.svc.cluster.local:3100/loki/api/v1/push"
+        }
+        external_labels = {
+          cluster = "om-eks",
+        }
+      }
+
+      // ---------- 6. Grafana Cloud Loki: ONLY the PDF uploader (keeps the free 50 GB/month far away) ----------
+      // To send every pod: delete the stage.match below.
+      loki.process "grafana_cloud" {
+        stage.match {
+          selector = "{container!=\"pdf-uploader\"}"
+          action   = "drop"
+          drop_counter_reason = "not_sent_to_grafana_cloud"
+        }
+        forward_to = [loki.write.grafana_cloud.receiver]
+      }
+
+      loki.write "grafana_cloud" {
+        endpoint {
+          url = sys.env("GC_LOKI_URL")
+          basic_auth {
+            username = sys.env("GC_LOKI_USER")
+            password = sys.env("GC_TOKEN")
+          }
+        }
+        external_labels = {
+          cluster = "om-eks",
+        }
+      }
+
+      // ---------- 7. metrics: scrape pods on THIS node that ask for it → Grafana Cloud Prometheus ----------
+      // A pod opts in with annotations (templates/pdf-uploader.yaml):
+      //   prometheus.io/scrape: "true"   prometheus.io/port: "8000"   prometheus.io/path: /metrics
+      // Each node's Alloy only sees its own node's pods (step 1) → every pod is scraped exactly once.
+      discovery.relabel "metrics" {
+        targets = discovery.kubernetes.pods.targets
+
+        rule {
+          source_labels = ["__meta_kubernetes_pod_annotation_prometheus_io_scrape"]
+          regex         = "true"
+          action        = "keep"
+        }
+        // only the app namespaces: Istio puts the same annotation on EVERY sidecar pod (istio-demo, istio-ingress…)
+        // and the AWS LB controller has it too → thousands of series, over the free tier's 10k limit
+        rule {
+          source_labels = ["__meta_kubernetes_namespace"]
+          regex         = "dev|prod"
+          action        = "keep"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_phase"]
+          regex         = "Running"
+          action        = "keep"
+        }
+        // one target per declared container port → keep only the port named in the annotation
+        // (otherwise an istio-proxy sidecar's ports would scrape the same pod twice)
+        rule {
+          source_labels = ["__meta_kubernetes_pod_container_port_number"]
+          target_label  = "__meta_kubernetes_pod_annotation_prometheus_io_port"
+          action        = "keepequal"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_annotation_prometheus_io_path"]
+          regex         = "(.+)"
+          target_label  = "__metrics_path__"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_namespace"]
+          target_label  = "namespace"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_name"]
+          target_label  = "pod"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_container_name"]
+          target_label  = "container"
+        }
+        // job = component (pdf-uploader), else the container name
+        rule {
+          source_labels = ["__meta_kubernetes_pod_label_app_kubernetes_io_component", "__meta_kubernetes_pod_container_name"]
+          separator     = ";"
+          regex         = "^;*([^;]+).*$"
+          target_label  = "job"
+        }
+      }
+
+      prometheus.scrape "pods" {
+        targets         = discovery.relabel.metrics.output
+        scrape_interval = "30s"
+        forward_to      = [prometheus.remote_write.grafana_cloud.receiver]
+      }
+
+      prometheus.remote_write "grafana_cloud" {
+        endpoint {
+          url = sys.env("GC_PROM_URL")
+          basic_auth {
+            username = sys.env("GC_PROM_USER")
+            password = sys.env("GC_TOKEN")
+          }
         }
         external_labels = {
           cluster = "om-eks",

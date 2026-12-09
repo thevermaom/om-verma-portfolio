@@ -88,6 +88,70 @@ kubectl logs -n dev deploy/student-app-pdf-uploader | Select-String "S3 access c
 | Grafana → Loki datasource health | "Data source successfully connected" ✅ |
 | Dashboard panel "S3 access check OK" through Grafana | 2 ✅ |
 
+## Grafana Cloud: every PDF upload → Prometheus + Loki
+
+The same Alloy DaemonSet also sends data to the Grafana Cloud stack **https://orangeelephant1089.grafana.net**:
+
+```
+ pdf-uploader pod                                  Alloy (on the pod's node)                Grafana Cloud
+ ┌───────────────────────────────┐  scrape 30 s   ┌──────────────────────────┐  remote_write  ┌────────────┐
+ │ GET /metrics                  ├───────────────►│ prometheus.scrape        ├───────────────►│ Prometheus │
+ │   pdf_uploads_total{…} +1     │                │                          │                └────────────┘
+ │ stdout: "uploaded s3://… "    ├───────────────►│ loki.process (pdf-uploader only) ──────────►│ Loki       │
+ └───────────────────────────────┘  /var/log/pods └──────────────────────────┘     push       └────────────┘
+```
+
+* **Metrics:** pods with the annotation `prometheus.io/scrape: "true"` (set in the chart's [pdf-uploader.yaml](../helm/student-app/templates/pdf-uploader.yaml)) are scraped by the Alloy on their node. The metrics are listed in [pdf-uploader/README.md](../pdf-uploader/README.md#metrics-metrics).
+* **Logs:** only the `pdf-uploader` container goes to Grafana Cloud, which keeps the free tier safe. Local Loki still gets every pod. To send every pod, delete the `stage.match` in `loki.process "grafana_cloud"`.
+* Every series and stream has the label `cluster="om-eks"`. The older kind setup ([monitoring/11-grafana-cloud.yaml](../monitoring/11-grafana-cloud.yaml)) used `kind-learn`.
+
+### Setup (one time)
+
+1. On grafana.com, open **My Account → stack orangeelephant1089**:
+   * **Prometheus → Details**: copy the *Remote Write Endpoint* and the *Username / Instance ID*.
+   * **Loki → Details**: copy the *URL* (add `/loki/api/v1/push`) and the *User*.
+   * **Access Policies**: create a policy with scopes `metrics:write` and `logs:write`, then add a token (`glc_…`).
+2. Put them in the shell and run the installer. It creates Secret `logging/grafana-cloud` (not in git) and restarts Alloy:
+
+   ```powershell
+   $env:GC_PROM_URL  = "https://prometheus-prod-XX-prod-ap-south-1.grafana.net/api/prom/push"
+   $env:GC_PROM_USER = "<instance id>"
+   $env:GC_LOKI_URL  = "https://logs-prod-XXX.grafana.net/loki/api/v1/push"
+   $env:GC_LOKI_USER = "<user id>"
+   $env:GC_TOKEN     = "glc_…"
+   cd A:\Resume\kubernates\logging; .\install.ps1
+   ```
+3. Push the app to `develop`. The pipeline builds the new image with `/metrics`, and the chart adds the scrape annotations.
+4. Dashboard: in Grafana Cloud, create a **service account** (role Editor) and a token (`glsa_…`), then run:
+
+   ```powershell
+   $env:GRAFANA_SA_TOKEN = "glsa_…"
+   A:\Resume\kubernates\grafana-cloud\push-dashboards.ps1
+   ```
+   You can also import [grafana-cloud/pdf-uploader-dashboard.json](../grafana-cloud/pdf-uploader-dashboard.json) by hand under **Dashboards → New → Import**.
+
+### Check it
+
+```powershell
+A:\Resume\kubernates\pdf-uploader\simulate-upload.ps1 -Count 3
+```
+
+Grafana Cloud → **Dashboards → om-eks → PDF uploader – uploads (Prometheus + Loki)**: *PDFs uploaded* goes up by 3 within about 30 s, three green
+markers appear on the graphs, and the *Uploaded files* table lists the keys. In **Explore**:
+
+```promql
+sum by (source, result) (increase(pdf_uploads_total{cluster="om-eks"}[15m]))
+```
+```logql
+{cluster="om-eks", container="pdf-uploader"} |= "uploaded s3://"
+```
+
+| Problem | Fix |
+|---|---|
+| Alloy pods `CreateContainerConfigError` | Secret `logging/grafana-cloud` is missing. Set the `GC_*` variables and run `.\install.ps1` |
+| `401` / `403` in `kubectl logs -n logging ds/alloy -c alloy` | wrong user ID or token, or the token is missing `metrics:write` / `logs:write`. Set new values and re-run `.\install.ps1` |
+| No `pdf_uploads_total` but logs arrive | the uploader pod is still on an image without `/metrics`, or it has no `prometheus.io/*` annotations. Check `kubectl get pod -n dev -l app.kubernetes.io/component=pdf-uploader -o yaml` |
+
 ## Notes / troubleshooting
 
 | What I see | Why / fix |

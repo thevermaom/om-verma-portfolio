@@ -6,6 +6,15 @@
 #   .\install.ps1
 #
 # Needs: kubectl pointed at om-eks, helm.  Remove everything: .\install.ps1 -Uninstall
+#
+# Grafana Cloud (Alloy also ships the PDF uploader's logs + metrics there): the FIRST time, or to change the
+# token, set these 5 variables in the shell before running – they become Secret logging/grafana-cloud:
+#   $env:GC_PROM_URL  = "https://prometheus-prod-XX-prod-ap-south-1.grafana.net/api/prom/push"
+#   $env:GC_PROM_USER = "1234567"       # grafana.com → stack → Prometheus → Details → Username / Instance ID
+#   $env:GC_LOKI_URL  = "https://logs-prod-XXX.grafana.net/loki/api/v1/push"
+#   $env:GC_LOKI_USER = "1234567"       # grafana.com → stack → Loki → Details → User
+#   $env:GC_TOKEN     = "glc_…"         # Access Policy token with scopes metrics:write + logs:write
+# Later runs reuse the Secret already in the cluster.
 # =====================================================================================================
 param([switch]$Uninstall)
 $ErrorActionPreference = "Stop"
@@ -13,7 +22,7 @@ $ns = "logging"
 Set-Location $PSScriptRoot
 
 if ($Uninstall) {
-    helm uninstall grafana alloy loki -n $ns
+    helm uninstall grafana alloy loki -n $ns          # the namespace delete below also removes Secret grafana-cloud
     kubectl delete pvc -n $ns -l app.kubernetes.io/name=loki     # the 10 GiB EBS disk (logs are lost)
     kubectl delete namespace $ns
     kubectl delete priorityclass log-agent
@@ -42,8 +51,31 @@ description: "Log shipper DaemonSet: scheduled first, but never preempts running
 # 1. Loki – first, so Alloy has somewhere to push
 helm upgrade --install loki grafana-community/loki --version 21.6.6 -n $ns -f loki-values.yaml --wait --timeout 10m
 
-# 2. Alloy – one pod per node, tails /var/log/pods
+# 2a. Secret grafana-cloud for Alloy (from the GC_* variables, see the top of this file)
+$gcVars = "GC_PROM_URL", "GC_PROM_USER", "GC_LOKI_URL", "GC_LOKI_USER", "GC_TOKEN"
+$gcSet = @($gcVars | Where-Object { [Environment]::GetEnvironmentVariable($_) })
+$secretUpdated = $false
+if ($gcSet.Count -eq $gcVars.Count) {
+    kubectl create secret generic grafana-cloud -n $ns `
+        --from-literal=prom-url="$env:GC_PROM_URL" --from-literal=prom-user="$env:GC_PROM_USER" `
+        --from-literal=loki-url="$env:GC_LOKI_URL" --from-literal=loki-user="$env:GC_LOKI_USER" `
+        --from-literal=token="$env:GC_TOKEN" --dry-run=client -o yaml | kubectl apply -f -
+    $secretUpdated = $true
+} elseif ($gcSet.Count -gt 0) {
+    throw "Only some Grafana Cloud variables are set ($($gcSet -join ', ')). Set all of: $($gcVars -join ', ')"
+} else {
+    if (-not (kubectl get secret grafana-cloud -n $ns -o name --ignore-not-found)) {
+        throw "Secret $ns/grafana-cloud is missing and the GC_* variables are not set. See the top of install.ps1."
+    }
+}
+
+# 2b. Alloy – one pod per node, tails /var/log/pods, scrapes /metrics, ships to Loki + Grafana Cloud
 helm upgrade --install alloy grafana/alloy --version 1.16.0 -n $ns -f alloy-values.yaml --wait --timeout 5m
+if ($secretUpdated) {
+    # env variables from a Secret are read only when a pod STARTS → restart so a new token is used
+    kubectl rollout restart daemonset/alloy -n $ns
+    kubectl rollout status daemonset/alloy -n $ns --timeout 5m
+}
 
 # 3. dashboards: every dashboards/*.json → ConfigMap with label grafana_dashboard=1 (Grafana's sidecar loads it)
 Get-ChildItem dashboards\*.json | ForEach-Object {

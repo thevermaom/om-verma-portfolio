@@ -59,6 +59,19 @@ and may only list, put and get under `uploads/` in its bucket.
 | `GET /download?key=uploads/…` | redirect to a 5-minute presigned S3 URL |
 | `GET /whoami` | the pod's AWS identity → `assumed-role/om-eks-pdf-uploader-<env>/…` |
 | `GET /healthz` | probe + ALB health check (no AWS call) |
+| `GET /metrics` | Prometheus metrics of both gunicorn workers, summed (scraped by Alloy → Grafana Cloud) |
+
+### Metrics (`/metrics`)
+
+| Metric | Labels | Meaning |
+|---|---|---|
+| `pdf_uploads_total` | `source` = upload / simulate, `result` = ok / no_file / not_pdf / too_large / s3_error | one +1 per upload attempt |
+| `pdf_upload_size_bytes` (histogram) | `source` | size of each PDF stored in S3 |
+| `pdf_upload_duration_seconds` (histogram) | `source` | time of the S3 `PutObject` call |
+| `pdf_uploader_s3_check_ok` | none | 1 = the startup S3 self-check passed in every running worker |
+
+gunicorn runs 2 worker processes, so the app uses prometheus_client's multiprocess mode. Each worker writes its numbers to
+`$PROMETHEUS_MULTIPROC_DIR` (`/tmp/prometheus`, emptied by [gunicorn.conf.py](gunicorn.conf.py) at start), and `/metrics` adds them up.
 
 ## One-time setup (done 8 Dec 2026)
 
@@ -141,6 +154,9 @@ kubectl logs -n dev deploy/student-app-pdf-uploader | Select-String "S3 access c
 ```
 
 The same lines go to Loki, where they are shown in the Grafana dashboard **PDF uploader – S3 access & logs** → [kubernates/logging/README.md](../logging/README.md).
+
+Every upload also reaches **Grafana Cloud** (https://orangeelephant1089.grafana.net), as the `pdf_uploads_total` metric (Prometheus) and as the
+`uploaded s3://…` line (Loki). Dashboard: **PDF uploader – uploads (Prometheus + Loki)**, one green marker per upload. Setup: [logging/README.md → Grafana Cloud](../logging/README.md#grafana-cloud-every-pdf-upload--prometheus--loki).
 
 ## Troubleshooting
 

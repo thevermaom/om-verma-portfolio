@@ -6,7 +6,7 @@ output "role_arns" {
 }
 
 output "bucket_names" {
-  description = "→ dev.yaml / prod.yaml  pdfUploader.s3.bucket"
+  description = "→ dev.yaml / prod.yaml  pdfUploader.bucket"
   value       = { for env, b in aws_s3_bucket.uploads : env => b.bucket }
 }
 
