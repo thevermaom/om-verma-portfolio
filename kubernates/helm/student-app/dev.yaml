@@ -31,7 +31,8 @@ pdfUploader:
     host: pdf-dev.omverma.trade    # ExternalDNS creates the CNAME → ALB in Cloudflare
     annotations:
       alb.ingress.kubernetes.io/load-balancer-name: om-eks-pdf-dev
-      external-dns.alpha.kubernetes.io/cloudflare-proxied: "true"   # ORANGE cloud for this record only (others stay grey)
+      external-dns.kubernetes.io/cloudflare-proxied: "true"         # ORANGE cloud for this record only (others stay grey).
+                                                                    # ExternalDNS v0.24+ reads only the "external-dns.kubernetes.io/" prefix; the old ".alpha." one is ignored
       alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}, {"HTTPS": 443}]'
       alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:ap-south-1:430013478045:certificate/2fb14e48-69b6-4c21-a80e-10a498799419   # omverma.trade + *.omverma.trade
       alb.ingress.kubernetes.io/ssl-redirect: '443'                  # http → https (Cloudflare SSL mode must be Full (strict))
