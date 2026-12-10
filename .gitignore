@@ -12,3 +12,6 @@ tfplan
 
 # Local backup of the old state file
 tfstate-old-backup/
+
+# Python bytecode
+__pycache__/

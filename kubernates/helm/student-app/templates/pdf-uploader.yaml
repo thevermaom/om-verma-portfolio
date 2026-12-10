@@ -55,6 +55,12 @@ spec:
           env:
             - name: S3_BUCKET                               # the only setting the app needs (the rest have defaults in app.py)
               value: {{ required "pdfUploader.bucket is required" $p.bucket | quote }}
+            - name: SLACK_WEBHOOK_URL                       # Slack message on every upload/delete (optional: no Secret → no Slack)
+              valueFrom:
+                secretKeyRef:
+                  name: pdf-uploader-slack                  # kubectl -n dev create secret generic pdf-uploader-slack --from-literal=webhook-url=https://hooks.slack.com/...
+                  key: webhook-url
+                  optional: true
             # no AWS keys here: EKS adds AWS_ROLE_ARN + a token file because of the ServiceAccount, boto3 uses them
           readinessProbe:                                   # send traffic only when GET /healthz answers 200
             httpGet: { path: /healthz, port: http }

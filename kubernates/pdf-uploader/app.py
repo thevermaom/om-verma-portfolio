@@ -31,10 +31,13 @@ Every upload and delete leaves TWO traces in Grafana Cloud:
 """
 
 import datetime
+import json
 import logging
 import os
 import re
+import threading
 import time
+import urllib.request
 import uuid
 
 import boto3
@@ -48,6 +51,7 @@ BUCKET = os.environ["S3_BUCKET"]                        # e.g. omverma-pdf-uploa
 PREFIX = os.environ.get("S3_PREFIX", "uploads/")        # the IAM policy only allows this "folder"
 REGION = os.environ.get("AWS_REGION", "ap-south-1")
 MAX_MB = int(os.environ.get("MAX_UPLOAD_MB", "10"))     # bigger files → 413 error
+SLACK_WEBHOOK_URL = os.environ.get("SLACK_WEBHOOK_URL", "")   # from Secret pdf-uploader-slack; empty → no Slack messages
 
 # one line per event on stderr → kubectl logs → Alloy → Loki → Grafana (kubernates/logging/)
 # pid = which gunicorn worker wrote the line (2 workers → the startup check below appears twice)
@@ -116,6 +120,21 @@ def s3_self_check() -> None:
 s3_self_check()   # runs once per gunicorn worker when it loads app.py
 
 
+def _post_slack(text: str) -> None:
+    try:
+        req = urllib.request.Request(SLACK_WEBHOOK_URL, data=json.dumps({"text": text}).encode(),
+                                     headers={"Content-Type": "application/json"})
+        urllib.request.urlopen(req, timeout=5).read()
+    except Exception as e:                                # Slack down must never break an upload/delete
+        log.warning("slack notify failed: %s", e)
+
+
+def notify_slack(text: str) -> None:
+    """Send one message to the Slack incoming webhook, in the background (the user does not wait for Slack)."""
+    if SLACK_WEBHOOK_URL:
+        threading.Thread(target=_post_slack, args=(text,), daemon=True).start()
+
+
 def safe_name(name: str) -> str:
     """Keep only harmless characters of the original file name (no paths, no spaces)."""
     name = os.path.basename(name or "file.pdf")
@@ -144,6 +163,7 @@ def put_pdf(data: bytes, filename: str, source: str) -> dict:
     UPLOADS.labels(source, "ok").inc()
     # ⚠️ the Grafana dashboards parse this exact text – change them too if you change it
     log.info("uploaded s3://%s/%s (%d bytes, %s)", BUCKET, key, len(data), source)
+    notify_slack(f":arrow_up: PDF uploaded: `s3://{BUCKET}/{key}` ({len(data)} bytes, {source})")
     return {"bucket": BUCKET, "key": key, "size_bytes": len(data), "uri": f"s3://{BUCKET}/{key}"}
 
 
@@ -281,6 +301,7 @@ def delete():
     DELETES.labels("ok").inc()
     # ⚠️ the Grafana Cloud dashboard parses this exact text
     log.info("deleted s3://%s/%s (%d bytes)", BUCKET, key, size)
+    notify_slack(f":wastebasket: PDF deleted: `s3://{BUCKET}/{key}` ({size} bytes)")
     if wants_html():
         return redirect(url_for("index", deleted=key))
     return jsonify(deleted=key, bucket=BUCKET, size_bytes=size), 200
