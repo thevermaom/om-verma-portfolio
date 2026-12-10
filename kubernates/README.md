@@ -458,3 +458,20 @@ https://claude.ai/artifact/WcZfDZJtethVkSBLJdkraJ
 # Loki , logs in grafana as part of visualization 
 
 https://claude.ai/artifact/HiB2Bkhmp8dqp35F6DHevW
+
+
+# PDF Uploader in grafana , loki and prometheus 
+
+https://claude.ai/artifact/ALBa3FrL213SdoZNFLSJMM
+
+
+# alerts in slack 
+
+https://claude.ai/artifact/GNDMoS6LmfifKxvdnobj7N
+
+
+# WAF 
+
+https://claude.ai/artifact/PVSKDmJkm1R79VGztBNVe5
+
+
