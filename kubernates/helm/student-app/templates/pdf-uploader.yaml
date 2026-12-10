@@ -90,7 +90,12 @@ metadata:
 spec:
   ingressClassName: alb                                     # handled by the AWS Load Balancer Controller
   rules:
+    {{- if $p.ingress.host }}
+    - host: {{ $p.ingress.host | quote }}                   # e.g. pdf-dev.omverma.trade (ExternalDNS makes the Cloudflare record)
+      http:
+    {{- else }}
     - http:                                                 # no host → use the ALB's own address (…elb.amazonaws.com)
+    {{- end }}
         paths:
           - path: /
             pathType: Prefix

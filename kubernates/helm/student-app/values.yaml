@@ -127,6 +127,7 @@ pdfUploader:
     limits: { memory: 256Mi }
   # ⚠️ the Ingress makes a NEW internet-facing ALB (~$0.6/day). Its name is set in dev.yaml.
   ingress:
+    host: ""                       # empty = no host, answer on the ALB address. dev.yaml sets pdf-dev.omverma.trade
     annotations:                   # dev.yaml ADDS load-balancer-name (Helm merges the two maps)
       alb.ingress.kubernetes.io/scheme: internet-facing             # public ALB
       alb.ingress.kubernetes.io/target-type: ip                     # ALB → pod IPs directly
