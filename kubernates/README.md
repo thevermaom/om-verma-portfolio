@@ -475,3 +475,7 @@ https://claude.ai/artifact/GNDMoS6LmfifKxvdnobj7N
 https://claude.ai/artifact/PVSKDmJkm1R79VGztBNVe5
 
 
+# Cart and Order on EKS: how the lab is built and how requests travel
+
+https://claude.ai/artifact/VLC5aUcsDwbW5UwptEmQd8#flows
+
