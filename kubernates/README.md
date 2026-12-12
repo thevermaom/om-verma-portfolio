@@ -479,3 +479,12 @@ https://claude.ai/artifact/PVSKDmJkm1R79VGztBNVe5
 
 https://claude.ai/artifact/VLC5aUcsDwbW5UwptEmQd8#flows
 
+
+# shop app notes 
+
+https://claude.ai/artifact/4wadWmwYz9GDLcukyJHKdF
+
+
+# shop app with grafana 
+
+https://claude.ai/artifact/ABttk8tQadFeuXVwC6uuDR#how
